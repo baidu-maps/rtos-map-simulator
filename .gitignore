@@ -1,0 +1,15 @@
+*.o
+output
+*~
+.control_demo_history
+
+app/*
+build/*
+build_win/*
+build_test/*
+logs/*
+dist/*
+deploy/*
+.DS_Store
+libs/freertos/*
+*.log

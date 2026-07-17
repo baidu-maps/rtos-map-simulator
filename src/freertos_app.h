@@ -1,0 +1,85 @@
+#pragma once
+
+#include <functional>
+#include <string>
+
+#include "offline_runtime.h"
+#include "poi_search_runtime.h"
+#include "reverse_geocode_runtime.h"
+#include "route_search_runtime.h"
+#include "route_tile_runtime.h"
+#include "map_runtime.h"
+
+void SetMapCanvasContext(void* canvas_context);
+void StartMapAppSchedulerAsync();
+// 设置 QuickJS 启动脚本路径（须在 StartMapAppSchedulerAsync 之前调用）。
+void SetMapAppScriptPath(const std::string& path);
+bool PostMapRenderEvent();
+void EnqueueMainThreadMapWork(std::function<void()> fn);
+void ProcessMapRenderEvent();
+void ResetMapRenderPending();
+void RequestRenderOnMainThreadSync();
+bool OnMapTouchDown(float x, float y);
+bool OnMapTouchMove(float x, float y);
+bool OnMapTouchUp(float x, float y);
+bool OnMapRotationStart(float rotateDegree, bool direction);
+bool OnMapRotation(float rotateDegree, bool direction);
+bool OnMapRotationEnd(float rotateDegree, bool direction);
+bool IsMapReady();
+std::string GetMapStatus();
+bool RunMapDemoById(int demo_id);
+void ToggleWalkingRouteNaviPause();
+bool IsWalkingRouteNaviPaused();
+void StopWalkingRouteNavi();
+MapRuntime::WalkingRouteNaviState GetWalkingRouteNaviState();
+void MapZoomIn();
+void MapZoomOut();
+void MapRotateBy(double degrees);
+void MapSetRotationAngle(double degrees);
+double GetMapRotationAngle();
+void MapSetZoomLevel(float zoom);
+void MapSetCenterPoint(double lng, double lat);
+bool MapGetCenterPoint(double& lng, double& lat);
+float GetMapZoomLevel();
+int GetActiveDemoId();
+void SetActiveDemoId(int demo_id);
+void RefreshOfflineDownloadData();
+bool StartOfflineDownloadByCityName(const char* city_name);
+bool DeleteOfflineCityPackageByCityName(const char* city_name);
+OfflineRuntimeSnapshot GetOfflineDownloadSnapshot();
+void EnterRouteTileDownloadDemo();
+void SetRouteTileDownloadPath(const char* route_path);
+bool StartRouteTileDownload();
+bool CancelRouteTileDownload();
+bool DeleteRouteTileData();
+RouteTileRuntimeSnapshot GetRouteTileDownloadSnapshot();
+void EnterReverseGeocodeDemo();
+void RequestReverseGeocodeSearch(double latitude, double longitude);
+ReverseGeocodeRuntimeSnapshot GetReverseGeocodeSnapshot();
+void ShutdownMapAppRuntime();
+
+// MapRuntime helpers exposed for use by RouteSearchRuntime
+bool MapEnsureReinitialized();
+bool MapEnsureDemoOverlayLayerAndPolyline();
+bool MapApplyGeoJsonRouteFromFile(const std::string& geojson_abs_path);
+
+// RouteSearch demo
+RouteSearchRuntimeSnapshot GetRouteSearchSnapshot();
+void RunRouteSearchWalking();
+void RunRouteSearchRiding();
+void RunRouteSearchTransit();
+void SetRouteSearchFrom(const char* s);
+void SetRouteSearchTo(const char* s);
+void SetRouteSearchRideFrom(const char* s);
+void SetRouteSearchRideTo(const char* s);
+void SetRouteSearchTransitCity(const char* s);
+void SetRouteSearchTransitFrom(const char* s);
+void SetRouteSearchTransitTo(const char* s);
+
+// PoiSearch demo
+PoiSearchRuntimeSnapshot GetPoiSearchSnapshot();
+void RunPoiSearchNearby();
+void SetPoiSearchKeyword(const char* s);
+void SetPoiSearchCenter(const char* s);
+void SetPoiSearchRadius(const char* s);
+void SelectPoiSearchResult(int index);
