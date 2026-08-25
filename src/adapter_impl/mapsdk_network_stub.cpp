@@ -16,6 +16,12 @@
 #ifdef _WIN32
 #include <windows.h>
 #endif
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#include <limits.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -68,6 +74,36 @@ std::string GetWindowsCaBundlePath() {
     std::string exeDir = exePath.substr(0, pos);
     std::string caPath = exeDir + "\\certs\\ca-bundle.crt";
     if (!WindowsPathExists(caPath)) {
+        return {};
+    }
+    return caPath;
+}
+#endif
+
+#if defined(__APPLE__)
+bool MacPathIsRegularFile(const std::string& path) {
+    struct stat st {};
+    return stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode);
+}
+
+std::string GetMacCaBundlePath() {
+    char path[PATH_MAX] = {0};
+    uint32_t size = static_cast<uint32_t>(sizeof(path));
+    if (_NSGetExecutablePath(path, &size) != 0) {
+        return {};
+    }
+    char resolved[PATH_MAX] = {0};
+    const char* exe = realpath(path, resolved);
+    if (exe == nullptr) {
+        exe = path;
+    }
+    std::string exePath(exe);
+    size_t pos = exePath.find_last_of('/');
+    if (pos == std::string::npos) {
+        return {};
+    }
+    std::string caPath = exePath.substr(0, pos) + "/certs/ca-bundle.crt";
+    if (!MacPathIsRegularFile(caPath)) {
         return {};
     }
     return caPath;
@@ -329,6 +365,13 @@ static void RunFetchAsync(AsyncRequest* req) {
             setopt_ok = setopt_ok && check_setopt(CURLOPT_HTTPHEADER, header_list, "CURLOPT_HTTPHEADER");
         }
     }
+
+#if defined(__APPLE__)
+    std::string mac_ca_bundle = GetMacCaBundlePath();
+    if (setopt_ok && !mac_ca_bundle.empty()) {
+        setopt_ok = setopt_ok && check_setopt(CURLOPT_CAINFO, mac_ca_bundle.c_str(), "CURLOPT_CAINFO");
+    }
+#endif
 
     std::string method = req->config.method ? req->config.method : "GET";
     if (setopt_ok) {

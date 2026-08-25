@@ -10,6 +10,7 @@
 
 #include "CanvasContextCommonInterface.h"
 #include <string>
+#include <vector>
 
 namespace baidu::rtos_map::view {
 
@@ -69,6 +70,12 @@ public:
      * @param cap 端点样式（"butt", "round", "square"）
      */
     void setLineCap(const std::string& cap);
+
+    /**
+     * @brief 设置线条虚线样式
+     * @param segments 虚线样式数组
+     */
+    void setLineDash(const std::vector<double>& segments);
 
     /**
      * @brief 获取线条端点样式
@@ -575,6 +582,7 @@ private:
     std::string strokeStyle_;
     double lineWidth_;
     std::string lineCap_;
+    std::vector<double> lineDash_;
     std::string lineJoin_;
     double globalAlpha_;
     std::string font_;

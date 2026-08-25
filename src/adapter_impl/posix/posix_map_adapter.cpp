@@ -11,6 +11,7 @@
 namespace {
 
 std::mutex g_log_mu;
+FILE* g_log_file = nullptr;
 
 const char* simulator_map_log_basename(const char* file) {
     if (!file || file[0] == '\0') {
@@ -72,6 +73,15 @@ void simulator_map_log(LogLevelDef level, const char* file, int line, const char
     std::vfprintf(stderr, fmt, args);
     va_end(args);
     std::fprintf(stderr, "\n");
+    if (g_log_file) {
+        simulator_map_log_write_prefix(g_log_file, level, file, line);
+        va_list args2;
+        va_start(args2, fmt);
+        std::vfprintf(g_log_file, fmt, args2);
+        va_end(args2);
+        std::fprintf(g_log_file, "\n");
+        std::fflush(g_log_file);
+    }
 }
 
 void simulator_map_debug(LogLevelDef level, const char* file, int line, const char* fmt, ...) {
@@ -82,6 +92,20 @@ void simulator_map_debug(LogLevelDef level, const char* file, int line, const ch
     std::vfprintf(stdout, fmt, args);
     va_end(args);
     std::fprintf(stdout, "\n");
+    if (g_log_file) {
+        simulator_map_log_write_prefix(g_log_file, level, file, line);
+        va_list args2;
+        va_start(args2, fmt);
+        std::vfprintf(g_log_file, fmt, args2);
+        va_end(args2);
+        std::fprintf(g_log_file, "\n");
+        std::fflush(g_log_file);
+    }
+}
+
+void SetSimulatorLogFile(FILE* f) {
+    std::lock_guard<std::mutex> lock(g_log_mu);
+    g_log_file = f;
 }
 
 long long simulator_map_getticks() {

@@ -16,6 +16,7 @@ set(MAPSDK_LIB_PATH "" CACHE FILEPATH "Path to prebuilt mapsdk static library (.
 # 默认与 build-new.mk 中生产构建保持一致
 option(MAPSDK_ENABLE_BVT "Enable BVT tile feature (requires BVT-enabled .a)" ON)
 option(MAPSDK_ENABLE_OFFLINE "Enable offline map feature (requires OFFLINE-enabled .a)" ON)
+option(MAPSDK_ENABLE_MECP "Enable MECP feature (requires MECP-enabled .a)" ON)
 
 # ---------------------------------------------------------------------------
 # 默认路径（相对工程目录，可用 -D 覆盖）
@@ -174,6 +175,7 @@ set(APP_SOURCES
     src/freertos_app.cpp
     src/freertos_hooks.c
     src/map_runtime.cpp
+    src/image_provider_impl.cpp
     src/offline_runtime.cpp
     src/reverse_geocode_runtime.cpp
     src/route_search_runtime.cpp
@@ -189,6 +191,9 @@ set(APP_SOURCES
     src/demo/reverse_geocode_page.cpp
     src/demo/route_search_page.cpp
     src/demo/poi_search_page.cpp
+    src/demo/multi_map_page.cpp
+    src/demo/mecp_page.cpp
+    src/mecp_runtime.cpp
     src/js_runtime.cpp
     ${ADAPTER_SOURCES}
 )
@@ -222,7 +227,6 @@ if(BUILD_API_TEST)
 
     add_executable(api_test
         src/api_test.cpp
-        src/mapsdk_network_stub.cpp
         ${API_TEST_ADAPTER_SOURCES}
     )
 
@@ -413,19 +417,26 @@ if(ENABLE_MAPSDK)
         if(_MAPSDK_LIB_FROM_PATH)
             set(_BVT_ENABLED ${MAPSDK_ENABLE_BVT})
             set(_OFFLINE_ENABLED ${MAPSDK_ENABLE_OFFLINE})
+            set(_MECP_ENABLED ${MAPSDK_ENABLE_MECP})
             if(NOT _BVT_ENABLED)
                 set(_OFFLINE_ENABLED OFF)
+                set(_MECP_ENABLED OFF)
             endif()
         else()
             mapsdk_read_mk_flag("${MAPSDK_ROOT}/src/build-new.mk" "ENABLE_BVT" _bvt_val)
             mapsdk_read_mk_flag("${MAPSDK_ROOT}/src/build-new.mk" "ENABLE_OFFLINE" _offline_val)
+            mapsdk_read_mk_flag("${MAPSDK_ROOT}/src/build-new.mk" "ENABLE_MECP" _mecp_val)
             set(_BVT_ENABLED FALSE)
             set(_OFFLINE_ENABLED FALSE)
+            set(_MECP_ENABLED FALSE)
             if(_bvt_val STREQUAL "1")
                 set(_BVT_ENABLED TRUE)
             endif()
             if(_offline_val STREQUAL "1" AND _BVT_ENABLED)
                 set(_OFFLINE_ENABLED TRUE)
+            endif()
+            if(_mecp_val STREQUAL "1" AND _BVT_ENABLED)
+                set(_MECP_ENABLED TRUE)
             endif()
         endif()
 
@@ -441,6 +452,16 @@ if(ENABLE_MAPSDK)
             message(STATUS "mapsdk ENABLE_OFFLINE=1, offline demo uses MapOfflineApi")
         else()
             message(STATUS "mapsdk ENABLE_OFFLINE=0, offline demo stubbed")
+        endif()
+
+        if(_MECP_ENABLED)
+            target_compile_definitions(mapapp_demo PRIVATE ENABLE_MECP=1)
+            target_include_directories(mapapp_demo PRIVATE
+                "${MAPSDK_LOCAL_HEADERS_ROOT}/mecp"
+            )
+            message(STATUS "mapsdk ENABLE_MECP=1, mecp demo uses mecp API")
+        else()
+            message(STATUS "mapsdk ENABLE_MECP=0, mecp demo stubbed")
         endif()
 
         target_include_directories(mapapp_demo PRIVATE

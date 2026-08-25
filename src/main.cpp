@@ -1,8 +1,8 @@
 #include "freertos_app.h"
 #include "crash_handler.h"
 
-#ifdef _WIN32
-// SetSimulatorLogFile 定义在 adapter_impl/windows/win_map_adapter.cpp
+#if defined(_WIN32) || defined(__APPLE__)
+// SetSimulatorLogFile 定义在平台 adapter 实现中
 extern "C" void SetSimulatorLogFile(FILE* f);
 #endif
 
@@ -21,6 +21,13 @@ extern "C" void SetSimulatorLogFile(FILE* f);
 #else
 #include <signal.h>
 #include <pthread.h>
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#include <limits.h>
+#include <stdlib.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 #endif
 
 #include "app_config.h"
@@ -36,6 +43,8 @@ extern "C" void SetSimulatorLogFile(FILE* f);
 #include "demo/walking_route_plan_page.h"
 #include "demo/poi_search_page.h"
 #include "demo/route_search_page.h"
+#include "demo/multi_map_page.h"
+#include "demo/mecp_page.h"
 #include "map_runtime.h"
 
 namespace baidu::rtos_map::view::canvas_detail { void SetMainThreadIdFromMainThread(); }
@@ -73,6 +82,123 @@ static void SetupDirectRunLogIfNeeded() {
         SetSimulatorLogFile(f);
     }
 }
+#endif
+
+#if defined(__APPLE__)
+namespace {
+
+std::string GetMacExecutablePath() {
+    char path[PATH_MAX] = {0};
+    uint32_t size = static_cast<uint32_t>(sizeof(path));
+    if (_NSGetExecutablePath(path, &size) != 0) {
+        return "";
+    }
+    char resolved[PATH_MAX] = {0};
+    if (realpath(path, resolved) == nullptr) {
+        return std::string(path);
+    }
+    return std::string(resolved);
+}
+
+// .app 启动时日志写到 mapapp_demo.app 同级目录；裸可执行文件则写到 exe 同级
+std::string GetMacRuntimeLogBaseDir(const std::string& exePath) {
+    const std::string marker = ".app/Contents/MacOS/";
+    const size_t markerPos = exePath.find(marker);
+    if (markerPos != std::string::npos) {
+        // .../dist_macos/mapapp_demo.app/Contents/MacOS/mapapp_demo -> .../dist_macos
+        const std::string bundlePath = exePath.substr(0, markerPos) + ".app";
+        const size_t slash = bundlePath.find_last_of('/');
+        if (slash == std::string::npos) {
+            return ".";
+        }
+        return bundlePath.substr(0, slash);
+    }
+    const size_t slash = exePath.find_last_of('/');
+    if (slash == std::string::npos) {
+        return ".";
+    }
+    return exePath.substr(0, slash);
+}
+
+std::string GetMacExecutableDir(const std::string& exePath) {
+    const size_t slash = exePath.find_last_of('/');
+    if (slash == std::string::npos) {
+        return ".";
+    }
+    return exePath.substr(0, slash);
+}
+
+bool PathExists(const std::string& path) {
+    struct stat st {};
+    return stat(path.c_str(), &st) == 0;
+}
+
+void SetupTlsCaBundleOnMac(const std::string& exePath) {
+    const std::string exeDir = GetMacExecutableDir(exePath);
+    const std::string caBundle = exeDir + "/certs/ca-bundle.crt";
+    struct stat st {};
+    if (stat(caBundle.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) {
+        std::fprintf(stderr, "[mapapp_demo] CA bundle not found: %s\n", caBundle.c_str());
+        return;
+    }
+    setenv("CURL_CA_BUNDLE", caBundle.c_str(), 1);
+    setenv("SSL_CERT_FILE", caBundle.c_str(), 1);
+    std::fprintf(stderr, "[mapapp_demo] TLS CA bundle: %s\n", caBundle.c_str());
+}
+
+void SetupMapAppScriptPathOnMac(const std::string& exePath) {
+    const std::string exeDir = GetMacExecutableDir(exePath);
+    SetMapAppScriptPath(exeDir + "/scripts/demo.js");
+}
+
+void LogRuntimePathProbe(const std::string& exePath) {
+    const std::string exeDir = GetMacExecutableDir(exePath);
+    const std::string bdMap = exeDir + "/app/bd_map";
+    const std::string defaultTile = bdMap + "/com.baidu.BaiduMap/cache/DefaultTileLayer";
+    const std::string theme = bdMap + "/com.baidu.BaiduMap/cache/CommonTheme.sty";
+
+    std::fprintf(stderr, "[mapapp_demo] executable=%s\n", exePath.c_str());
+    std::fprintf(stderr, "[mapapp_demo] exe_dir=%s\n", exeDir.c_str());
+    std::fprintf(stderr, "[mapapp_demo] probe bd_map=%s exists=%d\n", bdMap.c_str(), PathExists(bdMap) ? 1 : 0);
+    std::fprintf(stderr, "[mapapp_demo] probe DefaultTileLayer=%s exists=%d\n",
+                 defaultTile.c_str(), PathExists(defaultTile) ? 1 : 0);
+    std::fprintf(stderr, "[mapapp_demo] probe CommonTheme.sty=%s exists=%d\n",
+                 theme.c_str(), PathExists(theme) ? 1 : 0);
+    std::fflush(stderr);
+}
+
+void SetupRuntimeLogOnMac() {
+    const std::string exePath = GetMacExecutablePath();
+    if (exePath.empty()) {
+        return;
+    }
+
+    const std::string logDir = GetMacRuntimeLogBaseDir(exePath);
+    std::time_t now = std::time(nullptr);
+    std::tm localTm {};
+    localtime_r(&now, &localTm);
+    char ts[32] = {0};
+    std::strftime(ts, sizeof(ts), "%Y%m%d_%H%M%S", &localTm);
+
+    const std::string logPath = logDir + "/mapapp_" + std::string(ts) + ".log";
+    FILE* f = std::fopen(logPath.c_str(), "w");
+    std::string effectiveLogPath = logPath;
+    if (f == nullptr) {
+        effectiveLogPath = std::string("/tmp/mapapp_") + std::string(ts) + ".log";
+        f = std::fopen(effectiveLogPath.c_str(), "w");
+    }
+    if (f == nullptr) {
+        return;
+    }
+    std::setvbuf(f, nullptr, _IONBF, 0);
+    SetSimulatorLogFile(f);
+    std::fprintf(stderr, "[mapapp_demo] runtime log file: %s\n", effectiveLogPath.c_str());
+    SetupTlsCaBundleOnMac(exePath);
+    LogRuntimePathProbe(exePath);
+    std::fflush(stderr);
+}
+
+}  // namespace
 #endif
 
 namespace {
@@ -136,7 +262,7 @@ bool AppendClipboardText(std::string& target) {
     return true;
 }
 
-constexpr int kBottomPanelHeight = 160;
+constexpr int kBottomPanelHeight = 236;
 constexpr int kListVisibleCount = 4;
 constexpr int kRowHeight = 52;
 
@@ -151,6 +277,12 @@ const int kWindowWidth = kMapWidth + kPanelWidth;
 const int kWindowHeight = kMapHeight + kBottomPanelHeight;
 const int kPanelX = kMapWidth;
 const int kSearchPanelX = kMapWidth + kPanelWidth;  // 第三列起始 x
+
+// 窗口显示缩放：默认原始大小，或"适配屏幕"等比放大。
+// 采用 SDL 逻辑分辨率（保真放大/放大镜）：SDK 仍按表盘原生分辨率渲染，
+// 仅由 SDL renderer 在显示层等比缩放整幅逻辑画面，鼠标坐标由 SDL 自动换算回逻辑坐标系。
+enum class ViewScaleMode { Default, FitScreen };
+ViewScaleMode g_view_scale_mode = ViewScaleMode::Default;
 
 const std::vector<std::string> kFontCandidates = {
 #ifdef _WIN32
@@ -326,13 +458,25 @@ void DrawSidePanel(SDL_Renderer* renderer, TTF_Font* title_font, TTF_Font* item_
     SDL_RenderFillRect(renderer, &button_rect);
     DrawText(renderer, item_font, "Confirm", button_rect.x + 24, button_rect.y + 11, SDL_Color{255, 255, 255, 255});
 
+    // 缩放切换按钮：默认大小 <-> 适配屏幕（保真等比放大）
+    SDL_Rect zoom_button_rect{button_rect.x + button_rect.w + 12, button_rect.y, 150, 40};
+    SDL_SetRenderDrawColor(renderer, 90, 96, 110, 255);
+    SDL_RenderFillRect(renderer, &zoom_button_rect);
+    const char* zoom_label =
+        (g_view_scale_mode == ViewScaleMode::FitScreen) ? "还原默认" : "适配屏幕";
+    DrawText(renderer, item_font, zoom_label, zoom_button_rect.x + 26, zoom_button_rect.y + 11,
+             SDL_Color{255, 255, 255, 255});
+
     DrawText(renderer, item_font, ui.status_text, kPanelX + 18, button_rect.y + button_rect.h + 14, SDL_Color{40, 40, 40, 255});
 }
 
 void DrawBottomPanel(SDL_Renderer* renderer, TTF_Font* title_font, TTF_Font* item_font,
                      float zoom_level, double rotation_angle, const std::string& coord_text, bool coord_focused,
                      const std::string& zoom_input_text, bool zoom_focused,
-                     const std::string& rotate_input_text, bool rotate_focused) { 
+                     const std::string& rotate_input_text, bool rotate_focused,
+                     int map_style_selected, const std::string& style_path_text, bool style_path_focused,
+                     int mouse_x, int mouse_y,
+                     const std::string& navi_interval_input_text, bool navi_interval_focused) {
     SDL_Rect panel_rect{0, kMapHeight, kWindowWidth + kSearchPanelWidth, kBottomPanelHeight};
     SDL_SetRenderDrawColor(renderer, 235, 238, 242, 255);
     SDL_RenderFillRect(renderer, &panel_rect);
@@ -354,6 +498,7 @@ void DrawBottomPanel(SDL_Renderer* renderer, TTF_Font* title_font, TTF_Font* ite
 
     if (GetActiveDemoId() == static_cast<int>(MapRuntime::DemoId::WALKING_ROUTE_NAVI)) {
         SDL_Rect pause_rect{18, kMapHeight + 92, 110, 34};
+        SDL_Rect start_rect{136, kMapHeight + 92, 110, 34};
         const bool paused = IsWalkingRouteNaviPaused();
         if (paused) {
             SDL_SetRenderDrawColor(renderer, 60, 140, 60, 255);
@@ -363,6 +508,31 @@ void DrawBottomPanel(SDL_Renderer* renderer, TTF_Font* title_font, TTF_Font* ite
         SDL_RenderFillRect(renderer, &pause_rect);
         DrawText(renderer, item_font, paused ? "Resume" : "Pause", pause_rect.x + 24, pause_rect.y + 8,
                  SDL_Color{255, 255, 255, 255});
+
+        SDL_SetRenderDrawColor(renderer, 38, 112, 255, 255);
+        SDL_RenderFillRect(renderer, &start_rect);
+        DrawText(renderer, item_font, "Start", start_rect.x + 28, start_rect.y + 8,
+                 SDL_Color{255, 255, 255, 255});
+
+        SDL_Rect track_rect{254, kMapHeight + 92, 130, 34};
+        SDL_SetRenderDrawColor(renderer, 60, 160, 80, 255);
+        SDL_RenderFillRect(renderer, &track_rect);
+        DrawText(renderer, item_font, "Start+录轨迹", track_rect.x + 8, track_rect.y + 8,
+                 SDL_Color{255, 255, 255, 255});
+
+        DrawText(renderer, item_font, "点间距(m)", 18, kMapHeight + 132, SDL_Color{30, 30, 30, 255});
+        SDL_Rect navi_interval_input_rect{96, kMapHeight + 128, 72, 28};
+        SDL_SetRenderDrawColor(renderer, navi_interval_focused ? 200 : 255,
+                               navi_interval_focused ? 220 : 255,
+                               navi_interval_focused ? 255 : 255, 255);
+        SDL_RenderFillRect(renderer, &navi_interval_input_rect);
+        SDL_SetRenderDrawColor(renderer, navi_interval_focused ? 60 : 180,
+                               navi_interval_focused ? 120 : 184,
+                               navi_interval_focused ? 220 : 190, 255);
+        SDL_RenderDrawRect(renderer, &navi_interval_input_rect);
+        const std::string navi_interval_display = navi_interval_input_text.empty() ? "6" : navi_interval_input_text;
+        DrawText(renderer, item_font, navi_interval_display, navi_interval_input_rect.x + 6,
+                 navi_interval_input_rect.y + 6, SDL_Color{20, 20, 20, 255});
     } // navi 暂停按钮
 
     SDL_SetRenderDrawColor(renderer, 200, 204, 210, 255);
@@ -448,13 +618,143 @@ void DrawBottomPanel(SDL_Renderer* renderer, TTF_Font* title_font, TTF_Font* ite
     SDL_SetRenderDrawColor(renderer, 160, 80, 120, 255);
     SDL_RenderFillRect(renderer, &rotate_minus30_rect);
     DrawText(renderer, item_font, "-30", rotate_minus30_rect.x + 10, rotate_minus30_rect.y + 6, SDL_Color{255, 255, 255, 255});
+
+    // 主题切换
+    int half_w2 = kWindowWidth / 2;
+    DrawText(renderer, item_font, "内置主题:", half_w2 + 18, kMapHeight + 156, SDL_Color{40, 40, 40, 255});
+
+    const SDL_Color style_active{38, 112, 255, 255};
+    const SDL_Color style_inactive{210, 214, 220, 255};
+
+    SDL_Rect style_light_rect{half_w2 + 120, kMapHeight + 152, 60, 28};
+    SDL_SetRenderDrawColor(renderer,
+        map_style_selected == 0 ? style_active.r : style_inactive.r,
+        map_style_selected == 0 ? style_active.g : style_inactive.g,
+        map_style_selected == 0 ? style_active.b : style_inactive.b, 255);
+    SDL_RenderFillRect(renderer, &style_light_rect);
+    DrawText(renderer, item_font, "浅色", style_light_rect.x + 10, style_light_rect.y + 6,
+             SDL_Color{255, 255, 255, 255});
+
+    SDL_Rect style_dark_rect{style_light_rect.x + style_light_rect.w + 8, kMapHeight + 152, 60, 28};
+    SDL_SetRenderDrawColor(renderer,
+        map_style_selected == 1 ? style_active.r : style_inactive.r,
+        map_style_selected == 1 ? style_active.g : style_inactive.g,
+        map_style_selected == 1 ? style_active.b : style_inactive.b, 255);
+    SDL_RenderFillRect(renderer, &style_dark_rect);
+    DrawText(renderer, item_font, "深色", style_dark_rect.x + 10, style_dark_rect.y + 6,
+             SDL_Color{255, 255, 255, 255});
+
+    SDL_Rect style_apply_rect{style_dark_rect.x + style_dark_rect.w + 12, kMapHeight + 152, 90, 28};
+    SDL_SetRenderDrawColor(renderer, 52, 120, 246, 255);
+    SDL_RenderFillRect(renderer, &style_apply_rect);
+    DrawText(renderer, item_font, "切换样式", style_apply_rect.x + 10, style_apply_rect.y + 6,
+             SDL_Color{255, 255, 255, 255});
+
+    // 样式文件路径
+    DrawText(renderer, item_font, "样式文件:", half_w2 + 18, kMapHeight + 192, SDL_Color{40, 40, 40, 255});
+
+    SDL_Rect style_path_input_rect{half_w2 + 120, kMapHeight + 188, 160, 28};
+    SDL_SetRenderDrawColor(renderer, style_path_focused ? 200 : 255, style_path_focused ? 220 : 255, style_path_focused ? 255 : 255, 255);
+    SDL_RenderFillRect(renderer, &style_path_input_rect);
+    SDL_SetRenderDrawColor(renderer, style_path_focused ? 60 : 180, style_path_focused ? 120 : 184, style_path_focused ? 220 : 190, 255);
+    SDL_RenderDrawRect(renderer, &style_path_input_rect);
+    std::string style_path_display;
+    SDL_Color style_path_color;
+    if (style_path_text.empty()) {
+        style_path_display = "选择.sty文件";
+        style_path_color = SDL_Color{160, 160, 160, 255};
+    } else {
+        style_path_display = style_path_text;
+        int tw = 0, th = 0;
+        TTF_SizeUTF8(item_font, style_path_display.c_str(), &tw, &th);
+        int max_w = style_path_input_rect.w - 12;
+        if (tw > max_w) {
+            while (style_path_display.size() > 4) {
+                style_path_display.erase(0, 1);
+                std::string trial = "..." + style_path_display;
+                TTF_SizeUTF8(item_font, trial.c_str(), &tw, &th);
+                if (tw <= max_w) {
+                    style_path_display = trial;
+                    break;
+                }
+            }
+            if (tw > max_w) style_path_display = "..." + style_path_display;
+        }
+        style_path_color = SDL_Color{20, 20, 20, 255};
+    }
+    DrawText(renderer, item_font, style_path_display, style_path_input_rect.x + 6, style_path_input_rect.y + 6, style_path_color);
+
+    // tooltip: hover 输入框时显示完整路径（自动换行，点击可复制）
+    if (!style_path_text.empty() &&
+        mouse_x >= style_path_input_rect.x && mouse_x <= style_path_input_rect.x + style_path_input_rect.w &&
+        mouse_y >= style_path_input_rect.y && mouse_y <= style_path_input_rect.y + style_path_input_rect.h) {
+        const int max_tip_w = 300;
+        int line_h = 0;
+        TTF_SizeUTF8(item_font, "A", nullptr, &line_h);
+        std::vector<std::string> tip_lines;
+        std::string remaining = style_path_text;
+        while (!remaining.empty()) {
+            int tw = 0;
+            TTF_SizeUTF8(item_font, remaining.c_str(), &tw, nullptr);
+            if (tw <= max_tip_w) {
+                tip_lines.push_back(remaining);
+                break;
+            }
+            size_t cut = remaining.size();
+            while (cut > 1) {
+                cut--;
+                TTF_SizeUTF8(item_font, remaining.substr(0, cut).c_str(), &tw, nullptr);
+                if (tw <= max_tip_w) break;
+            }
+            tip_lines.push_back(remaining.substr(0, cut));
+            remaining = remaining.substr(cut);
+        }
+        int tip_total_h = static_cast<int>(tip_lines.size()) * (line_h + 2);
+        int tip_x = style_path_input_rect.x;
+        int tip_y = style_path_input_rect.y - tip_total_h - 8;
+        int tip_max_w = 0;
+        for (auto& ln : tip_lines) {
+            int lw = 0;
+            TTF_SizeUTF8(item_font, ln.c_str(), &lw, nullptr);
+            if (lw > tip_max_w) tip_max_w = lw;
+        }
+        SDL_Rect tip_bg{tip_x - 4, tip_y - 4, tip_max_w + 8, tip_total_h + 8};
+        SDL_SetRenderDrawColor(renderer, 50, 50, 50, 240);
+        SDL_RenderFillRect(renderer, &tip_bg);
+        int cur_y = tip_y;
+        for (auto& ln : tip_lines) {
+            DrawText(renderer, item_font, ln, tip_x, cur_y, SDL_Color{255, 255, 255, 255});
+            cur_y += line_h + 2;
+        }
+        DrawText(renderer, item_font, "(click to copy)", tip_x, cur_y, SDL_Color{180, 180, 180, 255});
+    }
+
+    SDL_Rect style_path_browse_rect{style_path_input_rect.x + style_path_input_rect.w + 8, kMapHeight + 188, 60, 28};
+    SDL_SetRenderDrawColor(renderer, 100, 100, 100, 255);
+    SDL_RenderFillRect(renderer, &style_path_browse_rect);
+    DrawText(renderer, item_font, "浏览", style_path_browse_rect.x + 10, style_path_browse_rect.y + 6, SDL_Color{255, 255, 255, 255});
+
+    SDL_Rect style_path_apply_rect{style_path_browse_rect.x + style_path_browse_rect.w + 8, kMapHeight + 188, 60, 28};
+    SDL_SetRenderDrawColor(renderer, 52, 120, 246, 255);
+    SDL_RenderFillRect(renderer, &style_path_apply_rect);
+    DrawText(renderer, item_font, "应用", style_path_apply_rect.x + 10, style_path_apply_rect.y + 6, SDL_Color{255, 255, 255, 255});
+}
+
+bool ApplyNaviSimPointIntervalFromText(const std::string& text) {
+    double interval = 0.0;
+    if (std::sscanf(text.c_str(), "%lf", &interval) != 1 || interval <= 0.0) {
+        return false;
+    }
+    SetNaviSimPointIntervalM(interval);
+    return true;
 }
 
 bool IsConsoleLeftPanelDemo() {
     const int active_demo_id = GetActiveDemoId();
     return active_demo_id == static_cast<int>(MapRuntime::DemoId::OFFLINE_DOWNLOAD) ||
            active_demo_id == static_cast<int>(MapRuntime::DemoId::ROUTE_TILE_DOWNLOAD) ||
-           active_demo_id == static_cast<int>(MapRuntime::DemoId::REVERSE_GEOCODE);
+           active_demo_id == static_cast<int>(MapRuntime::DemoId::REVERSE_GEOCODE) ||
+           active_demo_id == static_cast<int>(MapRuntime::DemoId::MECP_DEMO);
 }
 
 bool IsRightSearchPanelDemo() {
@@ -520,6 +820,44 @@ void RequestFullFrameRepaint(bool& ui_dirty, bool& ui_waiting_render) {
     ui_waiting_render = PostMapRenderEvent();
 }
 
+// 计算当前缩放倍数：Default=1.0；FitScreen=在当前显示器可用区域内等比放到最大。
+double ComputeViewScale(SDL_Window* window, int logical_w, int logical_h) {
+    if (g_view_scale_mode == ViewScaleMode::Default || logical_w <= 0 || logical_h <= 0) {
+        return 1.0;
+    }
+    int display_index = window ? SDL_GetWindowDisplayIndex(window) : 0;
+    if (display_index < 0) {
+        display_index = 0;
+    }
+    SDL_Rect usable{};
+    if (SDL_GetDisplayUsableBounds(display_index, &usable) != 0 || usable.w <= 0 || usable.h <= 0) {
+        return 1.0;
+    }
+    double scale_w = static_cast<double>(usable.w) / static_cast<double>(logical_w);
+    double scale_h = static_cast<double>(usable.h) / static_cast<double>(logical_h);
+    double scale = std::min(scale_w, scale_h);
+    scale *= 0.98;  // 留一点边距，避免顶满屏幕边缘
+    if (scale < 1.0) {
+        scale = 1.0;
+    }
+    return scale;
+}
+
+// 固定逻辑分辨率为当前布局尺寸，再按缩放倍数设定真实窗口大小；SDL 自动等比缩放并换算鼠标坐标。
+void ApplyViewScale(SDL_Window* window, SDL_Renderer* renderer) {
+    if (!window || !renderer) {
+        return;
+    }
+    const int logical_w = GetCurrentLayoutWidth();
+    const int logical_h = GetCurrentLayoutHeight();
+    SDL_RenderSetLogicalSize(renderer, logical_w, logical_h);
+    const double scale = ComputeViewScale(window, logical_w, logical_h);
+    const int win_w = static_cast<int>(std::lround(logical_w * scale));
+    const int win_h = static_cast<int>(std::lround(logical_h * scale));
+    SDL_SetWindowSize(window, win_w, win_h);
+    ClampAndCenterWindow(window);
+}
+
 // 高 DPI / resize 后 drawable 可能比逻辑布局大，用底色填满未绘制边距，避免拖窗露出黑边。
 void FillRendererMargins(SDL_Renderer* renderer, int content_width, int content_height) {
     if (!renderer) {
@@ -529,6 +867,15 @@ void FillRendererMargins(SDL_Renderer* renderer, int content_width, int content_
     int out_h = 0;
     if (SDL_GetRendererOutputSize(renderer, &out_w, &out_h) != 0) {
         return;
+    }
+    // 若设置了逻辑分辨率（缩放显示），绘制坐标处于逻辑空间，边距判断也须用逻辑尺寸，
+    // 否则会拿真实像素尺寸和逻辑内容尺寸比较，画出无效矩形。
+    int logical_w = 0;
+    int logical_h = 0;
+    SDL_RenderGetLogicalSize(renderer, &logical_w, &logical_h);
+    if (logical_w > 0 && logical_h > 0) {
+        out_w = logical_w;
+        out_h = logical_h;
     }
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_NONE);
     SDL_SetRenderDrawColor(renderer, 245, 247, 250, 255);
@@ -712,6 +1059,15 @@ int main(int argc, char** argv) {
         sigaddset(&tickSet, SIGALRM);
         pthread_sigmask(SIG_BLOCK, &tickSet, nullptr);
     }
+#if defined(__APPLE__)
+    {
+        const std::string exePath = GetMacExecutablePath();
+        if (!exePath.empty()) {
+            SetupMapAppScriptPathOnMac(exePath);
+        }
+    }
+    SetupRuntimeLogOnMac();
+#endif
 #endif
 
     InitCrashHandler();
@@ -761,6 +1117,8 @@ int main(int argc, char** argv) {
     baidu::rtos_map::view::canvas_detail::SetMainThreadIdFromMainThread();
 
     SetMapCanvasContext(renderer);
+    // 建立逻辑分辨率坐标系（默认 1x）：使窗口缩放时鼠标坐标由 SDL 自动换算，命中测试无需改动。
+    ApplyViewScale(window, renderer);
     StartMapAppSchedulerAsync();
 #ifndef _WIN32
     StartMapCommandServer();
@@ -778,6 +1136,8 @@ int main(int argc, char** argv) {
         {static_cast<int>(MapRuntime::DemoId::ROUTE_SEARCH), "RouteSearch"},
         {static_cast<int>(MapRuntime::DemoId::POI_SEARCH), "PoiSearch"},
         {static_cast<int>(MapRuntime::DemoId::REVERSE_GEOCODE), "ReverseGeocode"},
+        {static_cast<int>(MapRuntime::DemoId::MULTI_MAP), "MultiMap"},
+        {static_cast<int>(MapRuntime::DemoId::MECP_DEMO), "MecpDemo"},
     };
     UiState ui;
     int offline_scroll_index = 0;
@@ -791,6 +1151,9 @@ int main(int argc, char** argv) {
     ReverseGeocodeUiState reverse_geocode_ui_state;
     ReverseGeocodeRuntimeSnapshot reverse_geocode_snapshot;
     bool reverse_geocode_text_input_active = false;
+    MecpPageUiState mecp_ui_state;
+    MecpRuntimeSnapshot mecp_snapshot;
+    bool mecp_text_input_active = false;
     bool route_text_input_active = false;
     bool coord_text_input_active = false;
     std::string coord_input_text;
@@ -798,6 +1161,11 @@ int main(int argc, char** argv) {
     std::string zoom_input_text;
     bool rotate_text_input_active = false;
     std::string rotate_input_text;
+    int map_style_selected = 0;
+    bool style_path_input_active = false;
+    std::string style_path_text;
+    bool navi_interval_text_input_active = false;
+    std::string navi_interval_input_text = "6";
     RouteSearchPageUiState route_search_ui_state;
     RouteSearchRuntimeSnapshot route_search_snapshot;
     PoiSearchPageUiState poi_search_ui_state;
@@ -814,6 +1182,7 @@ int main(int argc, char** argv) {
     int mouse_y = 0;
     SDL_Rect list_rect{kPanelX + 18, 48, kPanelWidth - 36, kRowHeight * kListVisibleCount};
     SDL_Rect button_rect{kPanelX + 18, list_rect.y + list_rect.h + 24, 120, 40};
+    SDL_Rect zoom_button_rect{button_rect.x + button_rect.w + 12, button_rect.y, 150, 40};
     SDL_Rect coord_input_rect{kWindowWidth / 2 + 18, kMapHeight + 42, 220, 28};
     SDL_Rect set_center_rect{coord_input_rect.x + coord_input_rect.w + 6, kMapHeight + 42, 60, 28};
     SDL_Rect zoom_input_rect{kWindowWidth / 2 + 18, kMapHeight + 80, 100, 28};
@@ -826,7 +1195,17 @@ int main(int argc, char** argv) {
     SDL_Rect rotate_minus_rect{rotate_plus_rect.x + rotate_plus_rect.w + 10, rotate_plus_rect.y, 65, 28};
     SDL_Rect rotate_plus30_rect{rotate_minus_rect.x + rotate_minus_rect.w + 10, rotate_minus_rect.y, 55, 28};
     SDL_Rect rotate_minus30_rect{rotate_plus30_rect.x + rotate_plus30_rect.w + 10, rotate_plus30_rect.y, 55, 28};
+    int half_w_style = kWindowWidth / 2;
+    SDL_Rect style_light_rect{half_w_style + 120, kMapHeight + 152, 60, 28};
+    SDL_Rect style_dark_rect{style_light_rect.x + style_light_rect.w + 8, kMapHeight + 152, 60, 28};
+    SDL_Rect style_apply_rect{style_dark_rect.x + style_dark_rect.w + 12, kMapHeight + 152, 90, 28};
+    SDL_Rect style_path_input_rect{half_w_style + 120, kMapHeight + 188, 160, 28};
+    SDL_Rect style_path_browse_rect{style_path_input_rect.x + style_path_input_rect.w + 8, kMapHeight + 188, 60, 28};
+    SDL_Rect style_path_apply_rect{style_path_browse_rect.x + style_path_browse_rect.w + 8, kMapHeight + 188, 60, 28};
     SDL_Rect navi_pause_rect{18, kMapHeight + 92, 110, 34};
+    SDL_Rect navi_start_rect{136, kMapHeight + 92, 110, 34};
+    SDL_Rect navi_track_rect{254, kMapHeight + 92, 130, 34};
+    SDL_Rect navi_interval_input_rect{96, kMapHeight + 128, 72, 28};
     while (running) {
         SDL_Event event;
         bool has_rendered_frame = false;
@@ -842,7 +1221,8 @@ int main(int argc, char** argv) {
             }
 #endif
             int realFingerCount = 0;
-            if (event.type == SDL_FINGERDOWN || event.type == SDL_FINGERUP || event.type == SDL_FINGERMOTION) {
+            if (event.type == SDL_FINGERDOWN || event.type == SDL_FINGERUP || 
+                event.type == SDL_FINGERMOTION || event.type == SDL_MULTIGESTURE) {
                 realFingerCount = CountPhysicalFingers(event.tfinger.touchId);
             }
             SDL_GetMouseState(&mouse_x, &mouse_y);
@@ -863,17 +1243,23 @@ int main(int argc, char** argv) {
                        event.button.x < kMapWidth && event.button.y < kMapHeight &&
                        !IsConsoleLeftPanelDemo()) {
                 mouse_left_down = true;
-                (void)OnMapTouchDown(static_cast<float>(event.button.x), static_cast<float>(event.button.y));
-            } else if (event.type == SDL_MOUSEMOTION && mouse_left_down && event.motion.x < kMapWidth) {
-                (void)OnMapTouchMove(static_cast<float>(event.motion.x), static_cast<float>(event.motion.y));
-            } else if (event.type == SDL_MOUSEBUTTONUP && event.button.button == SDL_BUTTON_LEFT &&
-                event.button.x < kMapWidth && event.button.y < kMapHeight &&
-                !IsConsoleLeftPanelDemo()) {
-                mouse_left_down = false;
-                (void)OnMapTouchUp(static_cast<float>(event.button.x), static_cast<float>(event.button.y));
+                if (GetActiveDemoId() == static_cast<int>(MapRuntime::DemoId::MULTI_MAP)) {
+                    (void)MultiMapTouchDown(static_cast<float>(event.button.x), static_cast<float>(event.button.y));
+                } else {
+                    (void)OnMapTouchDown(static_cast<float>(event.button.x), static_cast<float>(event.button.y));
+                }
+            } else if (event.type == SDL_MOUSEMOTION && mouse_left_down) {
+                if (GetActiveDemoId() == static_cast<int>(MapRuntime::DemoId::MULTI_MAP)) {
+                    (void)MultiMapTouchMove(static_cast<float>(event.motion.x), static_cast<float>(event.motion.y));
+                } else {
+                    (void)OnMapTouchMove(static_cast<float>(event.motion.x), static_cast<float>(event.motion.y));
+                }
             } else if (event.type == SDL_MOUSEBUTTONUP && event.button.button == SDL_BUTTON_LEFT) {
-                if (mouse_left_down) {
-                    // 处理“在地图按下、在右侧抬起”的场景，避免地图手势状态悬挂。
+                mouse_left_down = false;
+                if (GetActiveDemoId() == static_cast<int>(MapRuntime::DemoId::MULTI_MAP)) {
+                    (void)MultiMapTouchUp(static_cast<float>(event.button.x), static_cast<float>(event.button.y));
+                } else if (!IsConsoleLeftPanelDemo()) {
+                    // clamp x to map area to handle “press in map, release outside” without hanging gesture state
                     (void)OnMapTouchUp(static_cast<float>(std::clamp(event.button.x, 0, kMapWidth - 1)),
                                        static_cast<float>(event.button.y));
                 }
@@ -997,6 +1383,82 @@ int main(int argc, char** argv) {
                 }
 
                 if (event.button.x < kMapWidth &&
+                    GetActiveDemoId() == static_cast<int>(MapRuntime::DemoId::MECP_DEMO)) {
+                    const auto action = HandleMecpClick(event.button.x, event.button.y,
+                                                        kMapWidth, kMapHeight,
+                                                        mecp_snapshot, mecp_ui_state);
+                    if (action.type == MecpAction::Type::FOCUS_INPUT) {
+                        mecp_ui_state.focused_field = action.focus_field;
+                        mecp_text_input_active = true;
+                        SDL_StartTextInput();
+                        ui_dirty = true;
+                    } else if (action.type == MecpAction::Type::INIT) {
+                        MecpInit();
+                        mecp_snapshot = GetMecpSnapshot();
+                        if (UpdateStatusText(ui, "mecp init")) ui_dirty = true;
+                    } else if (action.type == MecpAction::Type::UNINIT) {
+                        MecpUninit();
+                        mecp_snapshot = GetMecpSnapshot();
+                        if (UpdateStatusText(ui, "mecp uninit")) ui_dirty = true;
+                    } else if (action.type == MecpAction::Type::UPDATE_CONFIG) {
+                        if (action.toggle_only) {
+                            mecp_ui_state.encrypt_enable = !mecp_ui_state.encrypt_enable;
+                        } else {
+                            MecpUpdateConfig(mecp_ui_state.encrypt_enable, mecp_ui_state.key_text);
+                            mecp_snapshot = GetMecpSnapshot();
+                        }
+                        ui_dirty = true;
+                    } else if (action.type == MecpAction::Type::REQUEST_DATA) {
+                        double lat = 0.0, lng = 0.0;
+                        std::sscanf(mecp_ui_state.lat_text.c_str(), "%lf", &lat);
+                        std::sscanf(mecp_ui_state.lng_text.c_str(), "%lf", &lng);
+                        int dl_radius = 0;
+                        std::sscanf(mecp_ui_state.download_radius_text.c_str(), "%d", &dl_radius);
+                        if (dl_radius != 0) {
+                            MecpUpdateRequestRadius(dl_radius);
+                        }
+                        MecpRequestData(lat, lng, mecp_ui_state.coord_type,
+                                        mecp_ui_state.place_type);
+                        mecp_snapshot = GetMecpSnapshot();
+                        if (UpdateStatusText(ui, "mecp request_data submitted")) ui_dirty = true;
+                    } else if (action.type == MecpAction::Type::QUERY_DATA) {
+                        MecpQueryData();
+                        mecp_snapshot = GetMecpSnapshot();
+                        if (UpdateStatusText(ui, "mecp query")) ui_dirty = true;
+                    } else if (action.type == MecpAction::Type::DELETE_SELECTED) {
+                        MecpDeleteSelected();
+                        mecp_snapshot = GetMecpSnapshot();
+                        if (UpdateStatusText(ui, "mecp delete submitted")) ui_dirty = true;
+                    } else if (action.type == MecpAction::Type::RECOGNIZE) {
+                        double rlat = 0.0, rlng = 0.0, rr = 0.0, rpr = 0.0;
+                        std::sscanf(mecp_ui_state.rec_lat_text.c_str(), "%lf", &rlat);
+                        std::sscanf(mecp_ui_state.rec_lng_text.c_str(), "%lf", &rlng);
+                        std::sscanf(mecp_ui_state.rec_radius_text.c_str(), "%lf", &rr);
+                        std::sscanf(mecp_ui_state.rec_poi_radius_text.c_str(), "%lf", &rpr);
+                        MecpRecognize(rlat, rlng, mecp_ui_state.rec_coord_type,
+                                      mecp_ui_state.rec_place_type,
+                                      static_cast<int>(rr), static_cast<int>(rpr));
+                        mecp_snapshot = GetMecpSnapshot();
+                        if (UpdateStatusText(ui, "mecp recognize done")) ui_dirty = true;
+                    } else if (action.type == MecpAction::Type::SELECT_DATASET) {
+                        MecpSelectDataset(action.select_index);
+                        mecp_snapshot = GetMecpSnapshot();
+                        ui_dirty = true;
+                    } else if (action.type == MecpAction::Type::CYCLE_DOWNLOAD_COORD_TYPE) {
+                        mecp_ui_state.coord_type = (mecp_ui_state.coord_type + 1) % 3;
+                        mecp_ui_state.rec_coord_type = mecp_ui_state.coord_type;
+                        ui_dirty = true;
+                    } else {
+                        if (mecp_text_input_active) {
+                            mecp_text_input_active = false;
+                            mecp_ui_state.focused_field = MecpInputField::NONE;
+                            SDL_StopTextInput();
+                            ui_dirty = true;
+                        }
+                    }
+                }
+
+                if (event.button.x < kMapWidth &&
                     GetActiveDemoId() == static_cast<int>(MapRuntime::DemoId::ROUTE_TILE_DOWNLOAD)) {
                     const auto action = HandleRouteTileDownloadClick(event.button.x, event.button.y,
                                                                      kMapWidth, kMapHeight,
@@ -1030,6 +1492,7 @@ int main(int argc, char** argv) {
                         }
                     }
                 }
+
                 if (event.button.x >= kSearchPanelX &&
                     GetActiveDemoId() == static_cast<int>(MapRuntime::DemoId::ROUTE_SEARCH)) {
                     const auto action = HandleRouteSearchPageClick(event.button.x - kSearchPanelX, event.button.y,
@@ -1079,7 +1542,17 @@ int main(int argc, char** argv) {
                         SDL_StopTextInput();
                     }
                 }
-                if (PointInRect(event.button.x, event.button.y, list_rect)) {
+                if (PointInRect(event.button.x, event.button.y, zoom_button_rect)) {
+                    g_view_scale_mode = (g_view_scale_mode == ViewScaleMode::FitScreen)
+                                            ? ViewScaleMode::Default
+                                            : ViewScaleMode::FitScreen;
+                    ApplyViewScale(window, renderer);
+                    RequestFullFrameRepaint(ui_dirty, ui_waiting_render);
+                    UpdateStatusText(ui, g_view_scale_mode == ViewScaleMode::FitScreen
+                                             ? "已适配屏幕（等比放大）"
+                                             : "已还原默认大小");
+                    ui_dirty = true;
+                } else if (PointInRect(event.button.x, event.button.y, list_rect)) {
                     int row = (event.button.y - list_rect.y) / kRowHeight;
                     int idx = ui.scroll_index + row;
                     if (idx >= 0 && idx < static_cast<int>(demos.size())) {
@@ -1139,17 +1612,16 @@ int main(int argc, char** argv) {
                             reverse_geocode_text_input_active = false;
                             SDL_StopTextInput();
                         }
+                        if (ok && demos[ui.selected_index].id ==
+                                      static_cast<int>(MapRuntime::DemoId::MECP_DEMO)) {
+                            mecp_ui_state = MecpPageUiState{};
+                            mecp_snapshot = GetMecpSnapshot();
+                            mecp_text_input_active = false;
+                            SDL_StopTextInput();
+                        }
                         if (ok) {
-                            int demo_id = demos[ui.selected_index].id;
-                            if (demo_id == static_cast<int>(MapRuntime::DemoId::ROUTE_SEARCH) ||
-                                demo_id == static_cast<int>(MapRuntime::DemoId::POI_SEARCH)) {
-                                SDL_SetWindowSize(window, kWindowWidth + kSearchPanelWidth, kWindowHeight);
-                            } else if (IsBottomPanelDemo()) {
-                                SDL_SetWindowSize(window, kWindowWidth, kWindowHeight);
-                            } else {
-                                SDL_SetWindowSize(window, kWindowWidth, kMapHeight);
-                            }
-                            ClampAndCenterWindow(window);
+                            // 布局尺寸随 Demo 变化（搜索/底栏/仅地图），统一经 ApplyViewScale 应用当前缩放。
+                            ApplyViewScale(window, renderer);
                             RequestFullFrameRepaint(ui_dirty, ui_waiting_render);
                             if (UpdateStatusText(ui, "执行成功: " + demos[ui.selected_index].name)) {
                                 ui_dirty = true;
@@ -1166,6 +1638,34 @@ int main(int argc, char** argv) {
                             if (UpdateStatusText(ui, IsWalkingRouteNaviPaused() ? "导航已暂停" : "导航已继续")) {
                                 ui_dirty = true;
                             }
+                } else if (GetActiveDemoId() == static_cast<int>(MapRuntime::DemoId::WALKING_ROUTE_NAVI) &&
+                                               PointInRect(event.button.x, event.button.y, navi_start_rect)) {
+                            if (ApplyNaviSimPointIntervalFromText(navi_interval_input_text)) {
+                                StartWalkingRouteNavi();
+                                if (UpdateStatusText(ui, GetMapStatus())) {
+                                    ui_dirty = true;
+                                }
+                            } else if (UpdateStatusText(ui, "格式错误: 点间距需为正数(m)")) {
+                                ui_dirty = true;
+                            }
+                } else if (GetActiveDemoId() == static_cast<int>(MapRuntime::DemoId::WALKING_ROUTE_NAVI) &&
+                                               PointInRect(event.button.x, event.button.y, navi_track_rect)) {
+                            if (ApplyNaviSimPointIntervalFromText(navi_interval_input_text)) {
+                                StartWalkingRouteNaviWithTrack();
+                                if (UpdateStatusText(ui, GetMapStatus())) {
+                                    ui_dirty = true;
+                                }
+                            } else if (UpdateStatusText(ui, "格式错误: 点间距需为正数(m)")) {
+                                ui_dirty = true;
+                            }
+                } else if (GetActiveDemoId() == static_cast<int>(MapRuntime::DemoId::WALKING_ROUTE_NAVI) &&
+                           PointInRect(event.button.x, event.button.y, navi_interval_input_rect)) {
+                    navi_interval_text_input_active = true;
+                    coord_text_input_active = false;
+                    zoom_text_input_active = false;
+                    rotate_text_input_active = false;
+                    SDL_StartTextInput();
+                    ui_dirty = true;
                 } else if (IsBottomPanelDemo() &&
                            PointInRect(event.button.x, event.button.y, zoomin_rect)) {
                     MapZoomIn();
@@ -1195,6 +1695,7 @@ int main(int argc, char** argv) {
                     rotate_text_input_active = true;
                     zoom_text_input_active = false;
                     coord_text_input_active = false;
+                    navi_interval_text_input_active = false;
                     SDL_StartTextInput();
                     ui_dirty = true;
                 } else if (IsBottomPanelDemo() &&
@@ -1214,6 +1715,7 @@ int main(int argc, char** argv) {
                     zoom_text_input_active = true;
                     rotate_text_input_active = false;
                     coord_text_input_active = false;
+                    navi_interval_text_input_active = false;
                     SDL_StartTextInput();
                     ui_dirty = true;
                 } else if (IsBottomPanelDemo() &&
@@ -1230,6 +1732,7 @@ int main(int argc, char** argv) {
                     coord_text_input_active = true;
                     zoom_text_input_active = false;
                     rotate_text_input_active = false;
+                    navi_interval_text_input_active = false;
                     SDL_StartTextInput();
                     ui_dirty = true;
                 } else if (IsBottomPanelDemo() &&
@@ -1241,10 +1744,78 @@ int main(int argc, char** argv) {
                     } else {
                         if (UpdateStatusText(ui, "格式错误: lat,lng")) ui_dirty = true;
                     }
-                } else if (coord_text_input_active || zoom_text_input_active || rotate_text_input_active) {
+                } else if (IsBottomPanelDemo() &&
+                           PointInRect(event.button.x, event.button.y, style_light_rect)) {
+                    map_style_selected = 0;
+                    ui_dirty = true;
+                } else if (IsBottomPanelDemo() &&
+                           PointInRect(event.button.x, event.button.y, style_dark_rect)) {
+                    map_style_selected = 1;
+                    ui_dirty = true;
+                } else if (IsBottomPanelDemo() &&
+                           PointInRect(event.button.x, event.button.y, style_apply_rect)) {
+                    MapSetStyle(map_style_selected);
+                    ui_dirty = true;
+                } else if (IsBottomPanelDemo() &&
+                           PointInRect(event.button.x, event.button.y, style_path_input_rect)) {
+                    if (!style_path_text.empty()) {
+                        CopyTextToClipboard(style_path_text);
+                    }
+                    style_path_input_active = true;
                     coord_text_input_active = false;
                     zoom_text_input_active = false;
                     rotate_text_input_active = false;
+                    SDL_StartTextInput();
+                    ui_dirty = true;
+                } else if (IsBottomPanelDemo() &&
+                           PointInRect(event.button.x, event.button.y, style_path_browse_rect)) {
+                    style_path_input_active = false;
+                    SDL_StopTextInput();
+#ifdef __APPLE__
+                    {
+                        char exe_buf[1024];
+                        uint32_t exe_size = sizeof(exe_buf);
+                        std::string default_dir = ".";
+                        if (_NSGetExecutablePath(exe_buf, &exe_size) == 0) {
+                            char* real = realpath(exe_buf, nullptr);
+                            if (real) {
+                                default_dir = real;
+                                auto pos = default_dir.rfind('/');
+                                if (pos != std::string::npos) default_dir = default_dir.substr(0, pos);
+                                free(real);
+                            }
+                        }
+                        std::string cmd = "osascript -e 'POSIX path of (choose file with prompt \"选择样式文件\" default location POSIX file \"" + default_dir + "\")'";
+                        FILE* fp = popen(cmd.c_str(), "r");
+                        if (fp) {
+                            char buf[1024];
+                            if (fgets(buf, sizeof(buf), fp)) {
+                                style_path_text = buf;
+                                while (!style_path_text.empty() && (style_path_text.back() == '\n' || style_path_text.back() == '\r')) {
+                                    style_path_text.pop_back();
+                                }   
+                            }
+                            pclose(fp);
+                        }
+                    }
+#endif
+                    ui_dirty = true;
+                } else if (IsBottomPanelDemo() &&
+                           PointInRect(event.button.x, event.button.y, style_path_apply_rect)) {
+                    if (!style_path_text.empty()) {
+                        MapSetStylePath(style_path_text);
+                    }
+                    ui_dirty = true;
+                } else if (coord_text_input_active || zoom_text_input_active || rotate_text_input_active ||
+                           style_path_input_active || navi_interval_text_input_active) {
+                    coord_text_input_active = false;
+                    zoom_text_input_active = false;
+                    rotate_text_input_active = false;
+                    style_path_input_active = false;
+                    if (navi_interval_text_input_active) {
+                        (void)ApplyNaviSimPointIntervalFromText(navi_interval_input_text);
+                    }
+                    navi_interval_text_input_active = false;
                     SDL_StopTextInput();
                     ui_dirty = true;
                 }
@@ -1267,6 +1838,17 @@ int main(int argc, char** argv) {
                         static_cast<int>(offline_filtered_snapshot.cities.size()), kMapWidth, kMapHeight);
                     if (next_scroll != offline_scroll_index) {
                         offline_scroll_index = next_scroll;
+                        ui_dirty = true;
+                    }
+                } else if (mouse_x < kMapWidth && mouse_y < kMapHeight &&
+                           GetActiveDemoId() == static_cast<int>(MapRuntime::DemoId::MECP_DEMO)) {
+                    // estimate content height: fixed sections + log lines
+                    const int mecp_content_h = 600 +
+                        static_cast<int>(mecp_snapshot.log_lines.size()) * 22;
+                    int next_page = UpdateMecpPageScroll(
+                        event.wheel.y, mecp_ui_state.page_scroll_offset, mecp_content_h, kMapHeight);
+                    if (next_page != mecp_ui_state.page_scroll_offset) {
+                        mecp_ui_state.page_scroll_offset = next_page;
                         ui_dirty = true;
                     }
                 } else if (mouse_x < kMapWidth && mouse_y < kMapHeight &&
@@ -1309,6 +1891,15 @@ int main(int argc, char** argv) {
                     (void)OnMapRotationEnd(degrees, clockwise);
                     ui_dirty = true;
                 }
+            } else if (event.type == SDL_TEXTINPUT && style_path_input_active) {
+                style_path_text += event.text.text;
+                ui_dirty = true;
+            } else if (event.type == SDL_TEXTINPUT &&
+                       GetActiveDemoId() == static_cast<int>(MapRuntime::DemoId::MECP_DEMO) &&
+                       mecp_text_input_active) {
+                if (HandleMecpTextInput(event.text.text, mecp_ui_state)) {
+                    ui_dirty = true;
+                }
             } else if (event.type == SDL_TEXTINPUT && coord_text_input_active) {
                 coord_input_text += event.text.text;
                 ui_dirty = true;
@@ -1317,6 +1908,9 @@ int main(int argc, char** argv) {
                 ui_dirty = true;
             } else if (event.type == SDL_TEXTINPUT && rotate_text_input_active) {
                 rotate_input_text += event.text.text;
+                ui_dirty = true;
+            } else if (event.type == SDL_TEXTINPUT && navi_interval_text_input_active) {
+                navi_interval_input_text += event.text.text;
                 ui_dirty = true;
             } else if (event.type == SDL_TEXTINPUT &&
                        GetActiveDemoId() == static_cast<int>(MapRuntime::DemoId::OFFLINE_DOWNLOAD) &&
@@ -1374,6 +1968,21 @@ int main(int argc, char** argv) {
                 }
                 poi_search_snapshot = GetPoiSearchSnapshot();
                 ui_dirty = true;
+            } else if (event.type == SDL_KEYDOWN && style_path_input_active) {
+                if (event.key.keysym.sym == SDLK_BACKSPACE) {
+                    if (!style_path_text.empty()) {
+                        style_path_text.pop_back();
+                        ui_dirty = true;
+                    }
+                } else if (event.key.keysym.sym == SDLK_v && IsShortcutModifierPressed(event.key.keysym.mod)) {
+                    if (AppendClipboardText(style_path_text)) {
+                        ui_dirty = true;
+                    }
+                } else if (event.key.keysym.sym == SDLK_ESCAPE) {
+                    style_path_input_active = false;
+                    SDL_StopTextInput();
+                    ui_dirty = true;
+                }
             } else if (event.type == SDL_KEYDOWN && coord_text_input_active) {
                 if (event.key.keysym.sym == SDLK_BACKSPACE) {
                     if (!coord_input_text.empty()) {
@@ -1473,6 +2082,28 @@ int main(int argc, char** argv) {
                     SDL_StopTextInput();
                     ui_dirty = true;
                 }
+            } else if (event.type == SDL_KEYDOWN && navi_interval_text_input_active) {
+                if (event.key.keysym.sym == SDLK_BACKSPACE) {
+                    if (!navi_interval_input_text.empty()) {
+                        navi_interval_input_text.pop_back();
+                        ui_dirty = true;
+                    }
+                } else if (event.key.keysym.sym == SDLK_ESCAPE) {
+                    navi_interval_text_input_active = false;
+                    SDL_StopTextInput();
+                    ui_dirty = true;
+                } else if (event.key.keysym.sym == SDLK_RETURN || event.key.keysym.sym == SDLK_KP_ENTER) {
+                    if (ApplyNaviSimPointIntervalFromText(navi_interval_input_text)) {
+                        if (UpdateStatusText(ui, "点间距已设置: " + std::to_string(GetNaviSimPointIntervalM()) + "m")) {
+                            ui_dirty = true;
+                        }
+                    } else if (UpdateStatusText(ui, "格式错误: 点间距需为正数(m)")) {
+                        ui_dirty = true;
+                    }
+                    navi_interval_text_input_active = false;
+                    SDL_StopTextInput();
+                    ui_dirty = true;
+                }
             } else if (event.type == SDL_KEYDOWN &&
                        GetActiveDemoId() == static_cast<int>(MapRuntime::DemoId::OFFLINE_DOWNLOAD) &&
                        offline_search_input_active) {
@@ -1563,6 +2194,19 @@ int main(int argc, char** argv) {
                     reverse_geocode_text_input_active = false;
                     reverse_geocode_ui_state.lat_input_focused = false;
                     reverse_geocode_ui_state.lon_input_focused = false;
+                    SDL_StopTextInput();
+                    ui_dirty = true;
+                }
+            } else if (event.type == SDL_KEYDOWN &&
+                       GetActiveDemoId() == static_cast<int>(MapRuntime::DemoId::MECP_DEMO) &&
+                       mecp_text_input_active) {
+                if (event.key.keysym.sym == SDLK_BACKSPACE) {
+                    if (HandleMecpBackspace(mecp_ui_state)) ui_dirty = true;
+                } else if (event.key.keysym.sym == SDLK_ESCAPE ||
+                           event.key.keysym.sym == SDLK_RETURN ||
+                           event.key.keysym.sym == SDLK_KP_ENTER) {
+                    mecp_text_input_active = false;
+                    mecp_ui_state.focused_field = MecpInputField::NONE;
                     SDL_StopTextInput();
                     ui_dirty = true;
                 }
@@ -1747,6 +2391,7 @@ int main(int argc, char** argv) {
         if (!default_demo_bootstrapped && IsMapReady()) {
             if (RunMapDemoById(static_cast<int>(MapRuntime::DemoId::DEFAULT_MAP))) {
                 UpdateStatusText(ui, "执行成功: DefaultMap");
+                ui.selected_index = 0; // select DefaultMap entry
             } else {
                 UpdateStatusText(ui, std::string("执行失败: ") + GetMapStatus());
             }
@@ -1760,11 +2405,12 @@ int main(int argc, char** argv) {
             RenderRouteTileDownloadPage(renderer, item_font, kMapWidth, kMapHeight, route_tile_snapshot, route_tile_ui_state);
             DrawSidePanel(renderer, title_font, item_font, demos, ui);
             FillRendererMargins(renderer, GetCurrentLayoutWidth(), GetCurrentLayoutHeight());
+#ifndef _WIN32
+            CapturePendingMapScreenshotCommand(renderer);
+#endif
             SDL_RenderPresent(renderer);
 #ifndef _WIN32
-            if (HasPendingMapScreenshotCommand()) {
-                CompletePendingMapScreenshotCommand(renderer);
-            }
+            CompleteCapturedMapScreenshotCommand();
 #endif
             ui_dirty = false;
             SDL_Delay(16);
@@ -1777,11 +2423,29 @@ int main(int argc, char** argv) {
                                      reverse_geocode_ui_state);
             DrawSidePanel(renderer, title_font, item_font, demos, ui);
             FillRendererMargins(renderer, GetCurrentLayoutWidth(), GetCurrentLayoutHeight());
+#ifndef _WIN32
+            CapturePendingMapScreenshotCommand(renderer);
+#endif
             SDL_RenderPresent(renderer);
 #ifndef _WIN32
-            if (HasPendingMapScreenshotCommand()) {
-                CompletePendingMapScreenshotCommand(renderer);
-            }
+            CompleteCapturedMapScreenshotCommand();
+#endif
+            ui_dirty = false;
+            SDL_Delay(16);
+            continue;
+        }
+
+        if (GetActiveDemoId() == static_cast<int>(MapRuntime::DemoId::MECP_DEMO)) {
+            mecp_snapshot = GetMecpSnapshot();
+            RenderMecpPage(renderer, item_font, kMapWidth, kMapHeight, mecp_snapshot, mecp_ui_state);
+            DrawSidePanel(renderer, title_font, item_font, demos, ui);
+            FillRendererMargins(renderer, GetCurrentLayoutWidth(), GetCurrentLayoutHeight());
+#ifndef _WIN32
+            CapturePendingMapScreenshotCommand(renderer);
+#endif
+            SDL_RenderPresent(renderer);
+#ifndef _WIN32
+            CompleteCapturedMapScreenshotCommand();
 #endif
             ui_dirty = false;
             SDL_Delay(16);
@@ -1798,11 +2462,12 @@ int main(int argc, char** argv) {
                                       offline_filtered_snapshot, offline_scroll_index, offline_page_ui_state);
             DrawSidePanel(renderer, title_font, item_font, demos, ui);
             FillRendererMargins(renderer, GetCurrentLayoutWidth(), GetCurrentLayoutHeight());
+#ifndef _WIN32
+            CapturePendingMapScreenshotCommand(renderer);
+#endif
             SDL_RenderPresent(renderer);
 #ifndef _WIN32
-            if (HasPendingMapScreenshotCommand()) {
-                CompletePendingMapScreenshotCommand(renderer);
-            }
+            CompleteCapturedMapScreenshotCommand();
 #endif
             ui_dirty = false;
             SDL_Delay(16);
@@ -1827,6 +2492,8 @@ int main(int argc, char** argv) {
                 RenderWalkingRoutePlanPage(renderer, item_font, kMapWidth, kMapHeight, GetMapStatus(), "WalkingRouteNavi");
             }  else if (GetActiveDemoId() == static_cast<int>(MapRuntime::DemoId::DRAW_MARKER)) {
                 RenderDrawMarkerPage(renderer, item_font, kMapWidth, kMapHeight, GetMapStatus());
+            } else if (GetActiveDemoId() == static_cast<int>(MapRuntime::DemoId::MULTI_MAP)) {
+                RenderMultiMapPage(renderer, item_font, kMapWidth, kMapHeight, GetMapStatus());
             }
             if (GetActiveDemoId() == static_cast<int>(MapRuntime::DemoId::ROUTE_SEARCH)) {
                 route_search_snapshot = GetRouteSearchSnapshot();
@@ -1845,14 +2512,19 @@ int main(int argc, char** argv) {
             }
             DrawSidePanel(renderer, title_font, item_font, demos, ui);
             if (IsBottomPanelDemo()) {
-                DrawBottomPanel(renderer, title_font, item_font, GetMapZoomLevel(), GetMapRotationAngle(), coord_input_text, coord_text_input_active, zoom_input_text, zoom_text_input_active, rotate_input_text, rotate_text_input_active);
+                DrawBottomPanel(renderer, title_font, item_font, GetMapZoomLevel(), GetMapRotationAngle(),
+                                coord_input_text, coord_text_input_active, zoom_input_text, zoom_text_input_active,
+                                rotate_input_text, rotate_text_input_active, map_style_selected, style_path_text,
+                                style_path_input_active, mouse_x, mouse_y, navi_interval_input_text,
+                                navi_interval_text_input_active);
             }
             FillRendererMargins(renderer, GetCurrentLayoutWidth(), GetCurrentLayoutHeight());
+#ifndef _WIN32
+            CapturePendingMapScreenshotCommand(renderer);
+#endif
             SDL_RenderPresent(renderer);
 #ifndef _WIN32
-            if (HasPendingMapScreenshotCommand()) {
-                CompletePendingMapScreenshotCommand(renderer);
-            }
+            CompleteCapturedMapScreenshotCommand();
 #endif
             ui_dirty = false;
             ui_waiting_render = false;
@@ -1874,6 +2546,7 @@ int main(int argc, char** argv) {
 #ifndef _WIN32
     StopMapCommandServer();
 #endif
+    ShutdownMultiMapDemo();
     ShutdownMapAppRuntime();
     SDL_Delay(50);
     if (title_font) {

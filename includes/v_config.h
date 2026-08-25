@@ -34,7 +34,7 @@
 #ifdef _WIN32
 #define ROOT_DIR "app/bd_map"
 #else
-#define ROOT_DIR "/Volumes/MyPassport/work/RTOS/monitor/rtos-mac-simulator/baidu/openmap-client/rtos-mac-simulator/app/bd_map"
+#define ROOT_DIR "app/bd_map"
 #endif
 
 // #define MAP_ROOT_DIR "user/bd_map"

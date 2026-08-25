@@ -12,7 +12,7 @@ if ! command -v tmux >/dev/null 2>&1; then
 fi
 
 if tmux has-session -t "${SESSION_NAME}" 2>/dev/null; then
-  exec tmux attach-session -t "${SESSION_NAME}"
+  tmux kill-session -t "${SESSION_NAME}"
 fi
 
 tmux new-session -d -s "${SESSION_NAME}" -n "${WINDOW_NAME}" -c "${ROOT_DIR}"

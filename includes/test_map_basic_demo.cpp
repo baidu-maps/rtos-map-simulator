@@ -11,14 +11,14 @@
 #include "../src/auth/auth_license_api.h"
 #include "../src/auth/map_auth_error_code.h"
 #include "../src/base/base_api.h"
-#include "MapCanvasImpl.h"
+#include "../src/adapter/platform/honor/canvas/MapCanvasImpl.h"
 #include "../src/license/license_error_code.h"
 #include "../src/navi/navi_api.h"
 #include "../src/navi/navi_callback.h"
 #include "../src/navi/navi_type.h"
 #include "../src/offline/map_offline_api.h"
 #include "../src/search/search_api.h"
-#include "../src/view/map_component_api.h"
+#include "../src/view/map_view_api.h"
 
 using namespace baidu::rtos_map;
 using namespace baidu::rtos_map::auth;
@@ -28,47 +28,47 @@ using namespace baidu::rtos_map::offline;
 using namespace baidu::rtos_map::view;
 using namespace baidu_search;
 
-static void RunMapStateAndOverlayDemo(MapComponentApi& mapApi) {
-    mapApi.setCenterPoint(VDPOINT(116.404, 39.915));
-    mapApi.setZoom(15.0f);
-    mapApi.zoomIn();
-    mapApi.zoomOut();
-    mapApi.setRotationAngle(30.0);
-    mapApi.SetMapBackgroundColor(VColor(18, 18, 24, 255));
-    mapApi.setViewBound(utils::geo::VRect(0, 0, 800, 480));
+static void RunMapStateAndOverlayDemo(MapViewHandle h) {
+    MapViewApi::setCenterPoint(h, VDPOINT(116.404, 39.915));
+    MapViewApi::setZoom(h, 15.0f);
+    MapViewApi::zoomIn(h);
+    MapViewApi::zoomOut(h);
+    MapViewApi::setRotationAngle(h, 30.0);
+    MapViewApi::SetMapBackgroundColor(h, VColor(18, 18, 24, 255));
+    MapViewApi::setViewBound(h, utils::geo::VRect(0, 0, 800, 480));
 
     const VDPOINT center = VDPOINT(116.404, 39.915);
-    const VDPOINT pixel = mapApi.LatLngToScreenPixel(center);
-    const VDPOINT restore = mapApi.ScreenPixelToLatLng(pixel);
-    std::cout << "地图状态: alive=" << mapApi.IsComponentAlive()
+    const VDPOINT pixel = MapViewApi::LatLngToScreenPixel(h, center);
+    const VDPOINT restore = MapViewApi::ScreenPixelToLatLng(h, pixel);
+    std::cout << "地图状态: alive=" << MapViewApi::Exists(h)
               << ", centerPixel=(" << pixel.x << ", " << pixel.y << ")"
               << ", restore=(" << restore.x << ", " << restore.y << ")" << std::endl;
 
-    const int overlayLayerId = mapApi.createLayer(LayerType::OVERLAYER, "demo_overlay_layer");
-    const int markerId = mapApi.CreateMarker();
-    mapApi.setMarkerPosition(markerId, VDPOINT(116.404, 39.915));
-    mapApi.setMarkerSize(markerId, utils::geo::VSize(36, 36));
-    mapApi.setMarkerOffset(markerId, utils::geo::VSize(18, 36));
-    mapApi.setMarkerAngle(markerId, 0.0);
-    mapApi.addOverlay(overlayLayerId, markerId);
-    mapApi.showOverlay(markerId);
+    const int overlayLayerId = MapViewApi::createLayer(h, LayerType::OVERLAYER, "demo_overlay_layer");
+    const int markerId = MapViewApi::CreateMarker(h);
+    MapViewApi::setMarkerPosition(h, markerId, VDPOINT(116.404, 39.915));
+    MapViewApi::setMarkerSize(h, markerId, utils::geo::VSize(36, 36));
+    MapViewApi::setMarkerOffset(h, markerId, utils::geo::VSize(18, 36));
+    MapViewApi::setMarkerAngle(h, markerId, 0.0);
+    MapViewApi::addOverlay(h, overlayLayerId, markerId);
+    MapViewApi::showOverlay(h, markerId);
 
-    const int polylineId = mapApi.CreatePolyline();
+    const int polylineId = MapViewApi::CreatePolyline(h);
     std::vector<VDPOINT> routePoints = {
         VDPOINT(116.400, 39.910),
         VDPOINT(116.404, 39.915),
         VDPOINT(116.410, 39.920)
     };
-    mapApi.setPolylinePoints(polylineId, routePoints);
-    mapApi.setPolylineFillColor(polylineId, VColor(0, 153, 255, 220));
-    mapApi.setPolylineStrokeColor(polylineId, VColor(255, 255, 255, 255));
-    mapApi.setPolylineLineWidth(polylineId, 8);
-    mapApi.setPolylineStrokeWidth(polylineId, 2);
-    mapApi.addOverlay(overlayLayerId, polylineId);
-    mapApi.showOverlay(polylineId);
-    mapApi.updateLayer(overlayLayerId);
+    MapViewApi::setPolylinePoints(h, polylineId, routePoints);
+    MapViewApi::setPolylineFillColor(h, polylineId, VColor(0, 153, 255, 220));
+    MapViewApi::setPolylineStrokeColor(h, polylineId, VColor(255, 255, 255, 255));
+    MapViewApi::setPolylineLineWidth(h, polylineId, 8);
+    MapViewApi::setPolylineStrokeWidth(h, polylineId, 2);
+    MapViewApi::addOverlay(h, overlayLayerId, polylineId);
+    MapViewApi::showOverlay(h, polylineId);
+    MapViewApi::updateLayer(h, overlayLayerId);
 
-    const utils::geo::VRect polylineBounds = mapApi.getOverlayBounds(polylineId);
+    const utils::geo::VRect polylineBounds = MapViewApi::getOverlayBounds(h, polylineId);
     std::cout << "覆盖物绘制: markerId=" << markerId
               << ", polylineId=" << polylineId
               << ", bounds=(" << polylineBounds.left << ", " << polylineBounds.top
@@ -76,7 +76,7 @@ static void RunMapStateAndOverlayDemo(MapComponentApi& mapApi) {
               << std::endl;
 }
 
-static void RunTouchDemo(MapComponentApi& mapApi) {
+static void RunTouchDemo(MapViewHandle h) {
     TouchEvent touchDownEvent;
     touchDownEvent.type = TouchEvent::Type::TOUCH_START;
     Touch downPoint;
@@ -84,7 +84,7 @@ static void RunTouchDemo(MapComponentApi& mapApi) {
     downPoint.clientY = 100;
     touchDownEvent.touches.push_back(downPoint);
     touchDownEvent.changedTouches.push_back(downPoint);
-    mapApi.OnTouchDown(touchDownEvent);
+    MapViewApi::OnTouchDown(h, touchDownEvent);
 
     TouchEvent touchMoveEvent;
     touchMoveEvent.type = TouchEvent::Type::TOUCH_MOVE;
@@ -93,7 +93,7 @@ static void RunTouchDemo(MapComponentApi& mapApi) {
     movePoint.clientY = 160;
     touchMoveEvent.touches.push_back(movePoint);
     touchMoveEvent.changedTouches.push_back(movePoint);
-    mapApi.OnTouchMove(touchMoveEvent);
+    MapViewApi::OnTouchMove(h, touchMoveEvent);
 
     TouchEvent touchUpEvent;
     touchUpEvent.type = TouchEvent::Type::TOUCH_END;
@@ -101,7 +101,7 @@ static void RunTouchDemo(MapComponentApi& mapApi) {
     upPoint.clientX = 220;
     upPoint.clientY = 180;
     touchUpEvent.changedTouches.push_back(upPoint);
-    mapApi.OnTouchUp(touchUpEvent);
+    MapViewApi::OnTouchUp(h, touchUpEvent);
 }
 
 static void RunSearchAndRoutePlanDemo() {
@@ -136,6 +136,9 @@ static void RunSearchAndRoutePlanDemo() {
 
 static void RunOfflineDemo() {
     MapOfflineApi* offlineApi = MapOfflineApi::GetInstance();
+    offlineApi->RegisterRequestVersionCallback([](const MapOfflineGetVersionCode& code) {
+        std::cout << "离线版本回调: code=" << static_cast<int>(code) << std::endl;
+    });
     offlineApi->RegisterDownloadProgressCallback(
         [](const std::string& cityName, MapOfflineDownloadStatus status, int progress,
            int64_t downloadedBytes, int64_t totalBytes) {
@@ -145,9 +148,7 @@ static void RunOfflineDemo() {
                       << ", bytes=" << downloadedBytes << "/" << totalBytes << std::endl;
         });
 
-    offlineApi->RequestVersion([](const MapOfflineGetVersionCode& code) {
-        std::cout << "离线版本回调: code=" << static_cast<int>(code) << std::endl;
-    });
+    offlineApi->RequestVersion();
 
     std::vector<OfflineCityInfo> downloadableCities;
     std::vector<OfflineCityInfo> downloadedCities;
@@ -179,20 +180,20 @@ static void RunOfflineDemo() {
         });
 }
 
-static void RunRouteTileDemo(MapComponentApi& mapApi) {
+static void RunRouteTileDemo(MapViewHandle h) {
     const std::string routeFile = "route.json";
-    mapApi.LoadRouteMapData(routeFile, [](const TilePreloadResponse& response) {
+    MapViewApi::LoadRouteMapData(h, routeFile, [](const TilePreloadResponse& response) {
         std::cout << "路线瓦片预加载: completed=" << response.isCompleted
                   << ", progress=" << response.progressPercent
                   << ", success=" << response.successCount
                   << ", failure=" << response.failureCount << std::endl;
     });
 
-    const bool cancelOk = mapApi.CancelMapDataDownload();
+    const bool cancelOk = MapViewApi::CancelMapDataDownload(h);
     std::cout << "路线瓦片取消后续下载: file=" << routeFile
               << ", success=" << cancelOk << std::endl;
 
-    const bool deleteOk = mapApi.DeleteRouteMapData(routeFile);
+    const bool deleteOk = MapViewApi::DeleteRouteMapData(h, routeFile);
     std::cout << "路线瓦片删除: file=" << routeFile
               << ", success=" << deleteOk << std::endl;
 }
@@ -264,27 +265,43 @@ int main() {
     });
     std::cout << "token=" << authApi->GetToken() << std::endl;
 
-    MapComponentApi& mapApi = MapComponentApi::GetInstance();
-    mapApi.MarkComponentAlive(true);
+    MapViewHandle h = MapViewApi::Create();
     auto baiduMapCanvas = std::make_shared<MapCanvasImpl>();
     // 这里需要传入当前平台真实的 canvas/context 对象（示例变量名 platformCanvasContext）。
     // 例如 OHOS 可先创建 UICanvasExt，再调用 baiduMapCanvas->setCanvas(canvas_)。
     void* platformCanvasContext = nullptr;
     baiduMapCanvas->setCanvas(platformCanvasContext);
-    mapApi.SetCanvas(baiduMapCanvas);
-    mapApi.SetUIThreadFunc([]() {
-        MapComponentApi::GetInstance().RequestRender();
+    MapViewApi::SetCanvas(h, baiduMapCanvas);
+    MapViewApi::SetUIThreadFunc(h, [h]() {
+        MapViewApi::RequestRender(h);
     });
-    mapApi.InitMap();
-    mapApi.RequestRender();
+    MapViewApi::InitMap(h);
+    MapViewApi::RequestRender(h);
 
-    RunMapStateAndOverlayDemo(mapApi);
-    RunTouchDemo(mapApi);
+    RunMapStateAndOverlayDemo(h);
+    RunTouchDemo(h);
     RunSearchAndRoutePlanDemo();
     RunOfflineDemo();
-    RunRouteTileDemo(mapApi);
+    RunRouteTileDemo(h);
     RunNaviDemo();
 
-    mapApi.MarkComponentAlive(false);
+    MapViewApi::Destroy(h);
+
+    // ---- 多实例地图示例 ----
+    // MapViewHandle h1 = MapViewApi::Create();
+    // MapViewHandle h2 = MapViewApi::Create();
+    // auto canvas1 = std::make_shared<MapCanvasImpl>(); canvas1->setCanvas(ctx1);
+    // auto canvas2 = std::make_shared<MapCanvasImpl>(); canvas2->setCanvas(ctx2);
+    // MapViewApi::SetCanvas(h1, canvas1);
+    // MapViewApi::SetCanvas(h2, canvas2);
+    // MapViewApi::InitMap(h1);
+    // MapViewApi::InitMap(h2);
+    // MapViewApi::setCenterPoint(h1, {116.4074, 39.9042}); // 北京
+    // MapViewApi::setCenterPoint(h2, {121.4737, 31.2304}); // 上海
+    // MapViewApi::RequestRender(h1);
+    // MapViewApi::RequestRender(h2);
+    // MapViewApi::Destroy(h1);
+    // MapViewApi::Destroy(h2);
+
     return 0;
 }

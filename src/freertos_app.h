@@ -3,6 +3,10 @@
 #include <functional>
 #include <string>
 
+#if ENABLE_MAPSDK
+#include "map_view_api.h"
+#endif
+
 #include "offline_runtime.h"
 #include "poi_search_runtime.h"
 #include "reverse_geocode_runtime.h"
@@ -32,6 +36,10 @@ void ToggleWalkingRouteNaviPause();
 bool IsWalkingRouteNaviPaused();
 void StopWalkingRouteNavi();
 MapRuntime::WalkingRouteNaviState GetWalkingRouteNaviState();
+void StartWalkingRouteNavi();
+void StartWalkingRouteNaviWithTrack();
+void SetNaviSimPointIntervalM(double interval_m);
+double GetNaviSimPointIntervalM();
 void MapZoomIn();
 void MapZoomOut();
 void MapRotateBy(double degrees);
@@ -41,6 +49,8 @@ void MapSetZoomLevel(float zoom);
 void MapSetCenterPoint(double lng, double lat);
 bool MapGetCenterPoint(double& lng, double& lat);
 float GetMapZoomLevel();
+void MapSetStyle(int theme_id);
+void MapSetStylePath(const std::string& style_path);
 int GetActiveDemoId();
 void SetActiveDemoId(int demo_id);
 void RefreshOfflineDownloadData();
@@ -62,6 +72,9 @@ void ShutdownMapAppRuntime();
 bool MapEnsureReinitialized();
 bool MapEnsureDemoOverlayLayerAndPolyline();
 bool MapApplyGeoJsonRouteFromFile(const std::string& geojson_abs_path);
+#if ENABLE_MAPSDK
+baidu::rtos_map::view::MapViewHandle GetActiveMapHandle();
+#endif
 
 // RouteSearch demo
 RouteSearchRuntimeSnapshot GetRouteSearchSnapshot();
@@ -83,3 +96,23 @@ void SetPoiSearchKeyword(const char* s);
 void SetPoiSearchCenter(const char* s);
 void SetPoiSearchRadius(const char* s);
 void SelectPoiSearchResult(int index);
+
+// Mecp demo
+#include "mecp_runtime.h"
+void EnterMecpDemo();
+MecpRuntimeSnapshot GetMecpSnapshot();
+void MecpInit();
+void MecpUninit();
+void MecpUpdateConfig(bool encrypt_enable, const std::string& custom_key);
+void MecpRequestData(double lat, double lng, int coord_type, int place_type);
+void MecpUpdateRequestRadius(int radius);
+void MecpQueryData();
+void MecpDeleteSelected();
+void MecpRecognize(double lat, double lng, int coord_type, int place_type,
+                   int restrict_recognize_radius, int restrict_poi_radius);
+void MecpSelectDataset(int index);
+void MecpPickupAoiList(double lat, double lng, int coord_type, int radius, int place_type);
+void MecpPickupAoiByUid(const std::string& uid);
+void MecpRecognizeByAoiUid(double lat, double lng, int coord_type, const std::string& uid);
+MecpRuntimeSnapshot::PickupResult MecpGetPickupResult();
+bool MecpIsInitialized();

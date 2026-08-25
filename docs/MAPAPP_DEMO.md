@@ -56,6 +56,7 @@ main (SDL Confirm)
 | DrawMarker | `RunDemoDrawMarker` | `map_runtime.cpp` | `draw_marker_page.cpp` | 图标 `getResPath() + "location.png"` |
 | WalkingRoutePlan | `RunDemoWalkingRoutePlan` | `map_runtime.cpp` | `walking_route_plan_page.cpp` | 搜索回调后 `EnqueueMainThreadMapWork` |
 | WalkingRouteNaviPreview | `RunDemoWalkingRouteNaviPreview` | `map_runtime.cpp` | — | `NaviApi::Init(routes_1.data)`，不 StartNavi |
+| WalkingRouteNavi | `RunDemoWalkingRouteNavi` | `map_runtime.cpp` | — | 支持 **Start**（无录制）和 **Start+录轨迹**（退出后保存到 `{cache}/navi_track.data`）|
 | OfflineDownload | `OfflineRuntime::EnterDemo` | `offline_runtime.cpp` | `offline_download_page.cpp` | 可不 Init 地图 |
 | RouteTileDownload | `RouteTileRuntime::EnterDemo` | `route_tile_runtime.cpp` | `route_tile_download_page.cpp` | geojson 在 `{cache}/route/` |
 | RouteSearch | `RouteSearchRuntime::EnterDemo` | `route_search_runtime.cpp` | `route_search_page.cpp` | 步行/骑行路线规划预览 |

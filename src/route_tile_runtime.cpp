@@ -4,7 +4,7 @@
 #include <filesystem>
 
 #if ENABLE_MAPSDK
-#include "map_component_api.h"
+#include "map_view_api.h"
 #endif
 
 namespace baidu::rtos_map::base::app {
@@ -118,9 +118,8 @@ bool RouteTileRuntime::StartDownload() {
     }
 
     using namespace baidu::rtos_map::view;
-    MapComponentApi& mapApi = MapComponentApi::GetInstance();
     ScopedRouteWorkingDir route_working_dir(BuildRouteGeoJsonDir());
-    mapApi.LoadRouteMapData(routeFile, [this](const TilePreloadResponse& response) {
+    MapViewApi::LoadRouteMapData(kDefaultMapViewHandle, routeFile, [this](const TilePreloadResponse& response) {
         std::lock_guard<std::mutex> lk(mu_);
         snapshot_.progress_percent = response.progressPercent;
         snapshot_.is_completed = response.isCompleted;
@@ -166,7 +165,7 @@ bool RouteTileRuntime::StartDownload() {
 bool RouteTileRuntime::CancelDownload() {
 #if ENABLE_MAPSDK
     using namespace baidu::rtos_map::view;
-    const bool ok = MapComponentApi::GetInstance().CancelMapDataDownload();
+    const bool ok = baidu::rtos_map::view::MapViewApi::CancelMapDataDownload(baidu::rtos_map::view::kDefaultMapViewHandle);
     std::lock_guard<std::mutex> lk(mu_);
     snapshot_.status_text = ok ? "download cancelled" : "cancel failed";
     AppendLogLocked(snapshot_.status_text);
@@ -189,7 +188,7 @@ bool RouteTileRuntime::DeleteRouteData() {
         }
     }
     using namespace baidu::rtos_map::view;
-    const bool ok = MapComponentApi::GetInstance().DeleteRouteMapData(routeFile);
+    const bool ok = baidu::rtos_map::view::MapViewApi::DeleteRouteMapData(baidu::rtos_map::view::kDefaultMapViewHandle, routeFile);
     std::lock_guard<std::mutex> lk(mu_);
     snapshot_.status_text = ok ? ("deleted route tiles: " + routeFile) : ("delete failed: " + routeFile);
     AppendLogLocked(snapshot_.status_text);

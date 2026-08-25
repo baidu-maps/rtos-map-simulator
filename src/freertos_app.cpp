@@ -6,10 +6,12 @@
 #include "app_config.h"
 #include "js_runtime.h"
 #include "map_runtime.h"
+#include "mecp_runtime.h"
 #include "offline_runtime.h"
 #include "route_tile_runtime.h"
 #include "poi_search_runtime.h"
 #include "route_search_runtime.h"
+#include "demo/multi_map_page.h"
 
 #include <SDL.h>
 #include <atomic>
@@ -32,6 +34,7 @@ ReverseGeocodeRuntime g_reverse_geocode;
 RouteTileRuntime g_route;
 RouteSearchRuntime g_route_search;
 PoiSearchRuntime g_poi_search;
+MecpRuntime g_mecp;
 void* g_canvas_context = nullptr;
 std::atomic<bool> g_accept_render_events{false};
 std::atomic<bool> g_render_pending{false};
@@ -45,10 +48,13 @@ std::string g_js_script_path = "scripts/demo.js";
 
 bool ShouldDispatchMapRequestRender() {
     const int active = g_active_demo_id.load();
-    // 右侧控制台类 demo 不绘制左侧地图，但仍须处理主线程工作队列（HTTP/离线回调等）。
+    // 右侧控制台类 demo 和 MULTI_MAP 不调用默认地图 RequestRender，
+    // 但仍须处理主线程工作队列（HTTP/离线回调等）。
     return active != static_cast<int>(MapRuntime::DemoId::OFFLINE_DOWNLOAD) &&
            active != static_cast<int>(MapRuntime::DemoId::ROUTE_TILE_DOWNLOAD) &&
-           active != static_cast<int>(MapRuntime::DemoId::REVERSE_GEOCODE);
+           active != static_cast<int>(MapRuntime::DemoId::REVERSE_GEOCODE) &&
+           active != static_cast<int>(MapRuntime::DemoId::MULTI_MAP) &&
+           active != static_cast<int>(MapRuntime::DemoId::MECP_DEMO);
 }
 }
 
@@ -229,6 +235,9 @@ bool RunMapDemoById(int demo_id) {
     if (demo_id != static_cast<int>(MapRuntime::DemoId::WALKING_ROUTE_NAVI)) {
         StopWalkingRouteNavi();
     }
+    if (demo_id != static_cast<int>(MapRuntime::DemoId::MULTI_MAP)) {
+        ShutdownMultiMapDemo();
+    }
     SetActiveDemoId(demo_id);
     if (demo_id == static_cast<int>(MapRuntime::DemoId::DEFAULT_MAP)) {
         return g_map.RunDemo(MapRuntime::DemoId::DEFAULT_MAP);
@@ -268,6 +277,13 @@ bool RunMapDemoById(int demo_id) {
         g_reverse_geocode.EnterDemo();
         return g_map.RunDemo(MapRuntime::DemoId::REVERSE_GEOCODE);
     }
+    if (demo_id == static_cast<int>(MapRuntime::DemoId::MULTI_MAP)) {
+        return true;
+    }
+    if (demo_id == static_cast<int>(MapRuntime::DemoId::MECP_DEMO)) {
+        g_mecp.EnterDemo();
+        return true;
+    }
     return false;
 }
 
@@ -285,6 +301,22 @@ void StopWalkingRouteNavi() {
 
 MapRuntime::WalkingRouteNaviState GetWalkingRouteNaviState() {
     return g_map.GetWalkingRouteNaviState();
+}
+
+void StartWalkingRouteNavi() {
+    g_map.StartWalkingRouteNavi();
+}
+
+void StartWalkingRouteNaviWithTrack() {
+    g_map.StartWalkingRouteNaviWithTrack();
+}
+
+void SetNaviSimPointIntervalM(double interval_m) {
+    g_map.SetNaviSimPointIntervalM(interval_m);
+}
+
+double GetNaviSimPointIntervalM() {
+    return g_map.GetNaviSimPointIntervalM();
 }
 
 void MapZoomIn() {
@@ -323,6 +355,19 @@ float GetMapZoomLevel() {
     return g_map.GetZoomLevel();
 }
 
+void MapSetStyle(int theme_id) {
+    g_map.SetMapStyle(theme_id);
+}
+
+void MapSetStylePath(const std::string& style_path) {
+    g_map.SetMapStylePath(style_path);
+}
+
+/**
+ * 获取当前激活的 Demo ID
+ *
+ * @return 当前激活的 Demo ID（原子读取，线程安全）
+ */
 int GetActiveDemoId() {
     return g_active_demo_id.load();
 }
@@ -494,6 +539,12 @@ bool MapApplyGeoJsonRouteFromFile(const std::string& geojson_abs_path) {
     return g_map.ApplyGeoJsonRouteFromFile(geojson_abs_path);
 }
 
+#if ENABLE_MAPSDK
+baidu::rtos_map::view::MapViewHandle GetActiveMapHandle() {
+    return g_map.GetMapHandle();
+}
+#endif
+
 void EnterReverseGeocodeDemo() {
     g_reverse_geocode.EnterDemo();
 }
@@ -504,6 +555,68 @@ void RequestReverseGeocodeSearch(double latitude, double longitude) {
 
 ReverseGeocodeRuntimeSnapshot GetReverseGeocodeSnapshot() {
     return g_reverse_geocode.Snapshot();
+}
+
+void EnterMecpDemo() {
+    g_mecp.EnterDemo();
+}
+
+MecpRuntimeSnapshot GetMecpSnapshot() {
+    return g_mecp.Snapshot();
+}
+
+void MecpInit() {
+    g_mecp.Init();
+}
+
+void MecpUninit() {
+    g_mecp.Uninit();
+}
+
+void MecpUpdateConfig(bool encrypt_enable, const std::string& custom_key) {
+    g_mecp.UpdateConfig(encrypt_enable, custom_key);
+}
+
+void MecpRequestData(double lat, double lng, int coord_type, int place_type) {
+    g_mecp.RequestData(lat, lng, coord_type, place_type);
+}
+
+void MecpUpdateRequestRadius(int radius) {
+    g_mecp.UpdateRequestRadius(radius);
+}
+
+void MecpQueryData() {
+    g_mecp.QueryData();
+}
+
+void MecpDeleteSelected() {
+    g_mecp.DeleteSelected();
+}
+
+void MecpRecognize(double lat, double lng, int coord_type, int place_type,
+                   int restrict_recognize_radius, int restrict_poi_radius) {
+    g_mecp.Recognize(lat, lng, coord_type, place_type,
+                     restrict_recognize_radius, restrict_poi_radius);
+}
+
+void MecpSelectDataset(int index) {
+    g_mecp.SelectDataset(index);
+}
+
+void MecpPickupAoiList(double lat, double lng, int coord_type, int radius, int place_type) {
+    g_mecp.PickupAoiList(lat, lng, coord_type, radius, place_type);
+}
+void MecpPickupAoiByUid(const std::string& uid) {
+    g_mecp.PickupAoiByUid(uid);
+}
+void MecpRecognizeByAoiUid(double lat, double lng, int coord_type, const std::string& uid) {
+    g_mecp.RecognizeByAoiUid(lat, lng, coord_type, uid);
+}
+MecpRuntimeSnapshot::PickupResult MecpGetPickupResult() {
+    return g_mecp.Snapshot().last_pickup_result;
+}
+bool MecpIsInitialized() {
+    return g_mecp.Snapshot().initialized;
 }
 
 void ShutdownMapAppRuntime() {

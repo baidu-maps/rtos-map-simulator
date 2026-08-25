@@ -15,6 +15,7 @@
 #include <mutex>
 #include <atomic>
 #include <map>
+#include <numeric>
 #include <string>
 #include <thread>
 #include <vector>
@@ -44,6 +45,7 @@ struct CanvasState {
     std::string strokeStyle;
     double lineWidth;
     double globalAlpha;
+    std::vector<double> lineDash;
 };
 
 struct PathSubpath {
@@ -317,6 +319,55 @@ static void StrokeRoundDisc(SDL_Renderer* renderer, const PointD& center, float 
     SDL_RenderGeometry(renderer, nullptr, vtx, kSegments + 2, idx, kSegments * 3);
 }
 
+// 沿 p0->p1 按虚线样式绘制 "on" 子区间；dash_offset（输入输出）为跨 segment 传递的虚线相位，
+// 以便同一 subpath 内的多个 segment 能连续、不重启地延续虚线节奏。
+// pattern 要求非空且总长 > 0（调用方需保证），否则直接返回（避免死循环/除零）。
+static void StrokeDashedSegment(SDL_Renderer* renderer, const PointD& p0, const PointD& p1, float width,
+                                const ColorRGBA& c, const std::vector<double>& pattern, double& dash_offset) {
+    const double dx = p1.x - p0.x;
+    const double dy = p1.y - p0.y;
+    const double len = std::sqrt(dx * dx + dy * dy);
+    if (len <= 1e-6) {
+        return;
+    }
+    const double ux = dx / len;
+    const double uy = dy / len;
+    const double pattern_len = std::accumulate(pattern.begin(), pattern.end(), 0.0);
+    if (pattern_len <= 1e-9) {
+        return;
+    }
+
+    // 定位 dash_offset 落在 pattern 的哪一段，及该段内已消耗的长度。
+    double phase = std::fmod(dash_offset, pattern_len);
+    if (phase < 0.0) {
+        phase += pattern_len;
+    }
+    size_t idx = 0;
+    while (idx < pattern.size() && phase >= pattern[idx]) {
+        phase -= pattern[idx];
+        idx = (idx + 1) % pattern.size();
+    }
+
+    double travelled = 0.0;
+    while (travelled < len) {
+        const bool is_on = (idx % 2 == 0);
+        const double remain_in_dash = pattern[idx] - phase;
+        const double step = std::min(remain_in_dash, len - travelled);
+        if (is_on && step > 1e-9) {
+            const PointD s0{p0.x + ux * travelled, p0.y + uy * travelled};
+            const PointD s1{p0.x + ux * (travelled + step), p0.y + uy * (travelled + step)};
+            StrokeSegmentQuad(renderer, s0, s1, width, c);
+        }
+        travelled += step;
+        phase += step;
+        if (phase >= pattern[idx] - 1e-9) {
+            phase = 0.0;
+            idx = (idx + 1) % pattern.size();
+        }
+    }
+    dash_offset += len;
+}
+
 static int ParseFontPx(const std::string& font_str, int fallback_px = 12) {
     auto px_pos = font_str.find("px");
     if (px_pos == std::string::npos || px_pos == 0) {
@@ -402,6 +453,19 @@ std::string MapCanvasImpl::getStrokeStyle() const { return strokeStyle_; }
 void MapCanvasImpl::setLineWidth(double width) { lineWidth_ = width; }
 double MapCanvasImpl::getLineWidth() const { return lineWidth_; }
 void MapCanvasImpl::setLineCap(const std::string& cap) { lineCap_ = cap; }
+void MapCanvasImpl::setLineDash(const std::vector<double>& segments) {
+    // 校验：任意负数/非有限值都视为非法输入，整体忽略（保持原有 lineDash_ 不变），与 Canvas 规范一致。
+    for (double v : segments) {
+        if (!std::isfinite(v) || v < 0.0) {
+            return;
+        }
+    }
+    lineDash_ = segments;
+    // 奇数长度数组按规范拼接自身，规整为偶数长度，stroke() 消费时无需再判断奇偶。
+    if (lineDash_.size() % 2 != 0) {
+        lineDash_.insert(lineDash_.end(), lineDash_.begin(), lineDash_.end());
+    }
+}
 std::string MapCanvasImpl::getLineCap() const { return lineCap_; }
 void MapCanvasImpl::setLineJoin(const std::string& join) { lineJoin_ = join; }
 std::string MapCanvasImpl::getLineJoin() const { return lineJoin_; }
@@ -415,7 +479,7 @@ void MapCanvasImpl::setTextBaseline(const std::string& baseline) { textBaseline_
 std::string MapCanvasImpl::getTextBaseline() const { return textBaseline_; }
 
 void MapCanvasImpl::save() {
-    g_state_stack[this].push_back(CanvasState{transform_, fillStyle_, strokeStyle_, lineWidth_, globalAlpha_});
+    g_state_stack[this].push_back(CanvasState{transform_, fillStyle_, strokeStyle_, lineWidth_, globalAlpha_, lineDash_});
 }
 
 void MapCanvasImpl::restore() {
@@ -430,6 +494,7 @@ void MapCanvasImpl::restore() {
     strokeStyle_ = s.strokeStyle;
     lineWidth_ = s.lineWidth;
     globalAlpha_ = s.globalAlpha;
+    lineDash_ = s.lineDash;
 }
 
 void MapCanvasImpl::scale(double x, double y) { transform_ = Mul(transform_, TransformArray{x, 0, 0, y, 0, 0}); }
@@ -594,6 +659,7 @@ void MapCanvasImpl::stroke() {
     const float radius = static_cast<float>(lineWidth_ * 0.5);
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
     SDL_SetRenderDrawColor(renderer, c.r, c.g, c.b, c.a);
+    const bool use_dash = !lineDash_.empty() && std::accumulate(lineDash_.begin(), lineDash_.end(), 0.0) > 1e-9;
     static int debug_stroke_cnt = 0;
     if (debug_stroke_cnt < 8) {
         double minx = 1e100, miny = 1e100, maxx = -1e100, maxy = -1e100;
@@ -620,20 +686,38 @@ void MapCanvasImpl::stroke() {
         if (pts.size() < 2) {
             continue;
         }
-        // 使用圆盘补齐 join/cap，减少折线连接处视觉断裂。
-        for (size_t i = 0; i < pts.size(); ++i) {
-            auto center = Apply(transform_, pts[i].x, pts[i].y);
-            StrokeRoundDisc(renderer, center, radius, c);
-        }
-        for (size_t i = 1; i < pts.size(); ++i) {
-            auto p0 = Apply(transform_, pts[i - 1].x, pts[i - 1].y);
-            auto p1 = Apply(transform_, pts[i].x, pts[i].y);
-            StrokeSegmentQuad(renderer, p0, p1, static_cast<float>(lineWidth_), c);
-        }
-        if (sub.closed) {
-            auto p0 = Apply(transform_, pts.back().x, pts.back().y);
-            auto p1 = Apply(transform_, pts.front().x, pts.front().y);
-            StrokeSegmentQuad(renderer, p0, p1, static_cast<float>(lineWidth_), c);
+        if (!use_dash) {
+            // 实线（或全零虚线样式退化为实线）：保持原有逻辑不变。
+            // 使用圆盘补齐 join/cap，减少折线连接处视觉断裂。
+            for (size_t i = 0; i < pts.size(); ++i) {
+                auto center = Apply(transform_, pts[i].x, pts[i].y);
+                StrokeRoundDisc(renderer, center, radius, c);
+            }
+            for (size_t i = 1; i < pts.size(); ++i) {
+                auto p0 = Apply(transform_, pts[i - 1].x, pts[i - 1].y);
+                auto p1 = Apply(transform_, pts[i].x, pts[i].y);
+                StrokeSegmentQuad(renderer, p0, p1, static_cast<float>(lineWidth_), c);
+            }
+            if (sub.closed) {
+                auto p0 = Apply(transform_, pts.back().x, pts.back().y);
+                auto p1 = Apply(transform_, pts.front().x, pts.front().y);
+                StrokeSegmentQuad(renderer, p0, p1, static_cast<float>(lineWidth_), c);
+            }
+        } else {
+            // 虚线：dash 相位在同一 subpath 内的各 segment（含 closed 的闭合段）间连续累计，
+            // 每个新 subpath 重新从 0 开始（对应 Canvas 规范：每个子路径独立重启虚线节奏）。
+            // 虚线的 "on" 段不叠加圆盘 join/cap，避免把 gap 处也画实，与真实 Canvas 视觉更接近。
+            double dash_offset = 0.0;
+            for (size_t i = 1; i < pts.size(); ++i) {
+                auto p0 = Apply(transform_, pts[i - 1].x, pts[i - 1].y);
+                auto p1 = Apply(transform_, pts[i].x, pts[i].y);
+                StrokeDashedSegment(renderer, p0, p1, static_cast<float>(lineWidth_), c, lineDash_, dash_offset);
+            }
+            if (sub.closed) {
+                auto p0 = Apply(transform_, pts.back().x, pts.back().y);
+                auto p1 = Apply(transform_, pts.front().x, pts.front().y);
+                StrokeDashedSegment(renderer, p0, p1, static_cast<float>(lineWidth_), c, lineDash_, dash_offset);
+            }
         }
     }
 }
@@ -848,7 +932,15 @@ void MapCanvasImpl::clear() {
         std::fprintf(stderr, "[MapCanvasImpl][dbg] clear renderer=%p\n", renderer);
         debug_cnt++;
     }
-    SDL_RenderClear(renderer);
+    // 若设置了 viewport，用 FillRect 只清当前视口，避免多实例互相覆盖整个 renderer
+    SDL_Rect vp{};
+    SDL_RenderGetViewport(renderer, &vp);
+    if (vp.w > 0 && vp.h > 0) {
+        SDL_FRect r{0.0f, 0.0f, static_cast<float>(vp.w), static_cast<float>(vp.h)};
+        SDL_RenderFillRectF(renderer, &r);
+    } else {
+        SDL_RenderClear(renderer);
+    }
 }
 void MapCanvasImpl::drawCircle(double x, double y, double radius, void*) { arc(x, y, radius, 0.0, 6.28318530718, false); }
 void MapCanvasImpl::drawPath(void*, void*) {}

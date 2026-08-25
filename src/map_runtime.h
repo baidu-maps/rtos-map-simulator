@@ -5,6 +5,10 @@
 #include <mutex>
 #include <string>
 
+#if ENABLE_MAPSDK
+#include "map_view_api.h"
+#endif
+
 void MarkMapMainThread();
 
 class MapRuntime {
@@ -33,6 +37,8 @@ public:
         ROUTE_SEARCH = 8,
         REVERSE_GEOCODE = 9,
         POI_SEARCH = 10,
+        MULTI_MAP = 11,
+        MECP_DEMO = 12,
     };
 
     bool Init(int width, int height);
@@ -61,10 +67,19 @@ public:
     void ToggleWalkingRouteNaviPause();
     bool IsWalkingRouteNaviPaused() const;
     WalkingRouteNaviState GetWalkingRouteNaviState() const;
+    void StartWalkingRouteNavi();
+    void StartWalkingRouteNaviWithTrack();
+    void SetNaviSimPointIntervalM(double interval_m);
+    double GetNaviSimPointIntervalM() const;
 
     bool EnsureMapReinitialized();
     bool EnsureDemoOverlayLayerAndPolyline();
     bool ApplyGeoJsonRouteFromFile(const std::string& geojson_abs_path);
+    void SetMapStyle(int theme_id);
+    void SetMapStylePath(const std::string& style_path);
+#if ENABLE_MAPSDK
+    baidu::rtos_map::view::MapViewHandle GetMapHandle() const { return mapHandle_; }
+#endif
 
 private:
     bool RunDemoDefaultMap();
@@ -93,4 +108,10 @@ private:
     std::atomic<bool> walking_route_navi_paused_{false};
     mutable std::mutex walking_route_navi_state_mtx_;
     WalkingRouteNaviState walking_route_navi_state_;
+#if ENABLE_MAPSDK
+    baidu::rtos_map::view::MapViewHandle mapHandle_{baidu::rtos_map::view::kInvalidMapViewHandle};
+#endif
+    std::atomic<bool> walking_route_navi_ready_to_start_{false};
+    std::atomic<bool> walking_route_navi_started_{false};
+    double navi_sim_point_interval_m_{6.0};
 };

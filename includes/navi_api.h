@@ -12,10 +12,13 @@
 #include "navi/navi_callback.h"
 #include "navi/navi_type.h"
 #include "navi/location.h"
+#include "map_view_api.h"
 
 namespace baidu::rtos_map::navi
 {
     using namespace baidu::rtos_map::navi::location;
+    using baidu::rtos_map::view::MapViewHandle;
+    using baidu::rtos_map::view::kDefaultMapViewHandle;
     /**
      * @class NaviApi
      * @brief Unified API for navigation module
@@ -47,7 +50,7 @@ namespace baidu::rtos_map::navi
          * @param callback Callback for initialization result
          * @return True if initialization request is sent, false otherwise
          */
-        bool Init(const std::string& route_file, NaviInitCallback callback);
+        bool Init(const std::string& route_file, NaviInitCallback callback, MapViewHandle h = kDefaultMapViewHandle);
 
         /**
          * @brief Initialize navigation with multiple route files (merged in order)
@@ -58,9 +61,10 @@ namespace baidu::rtos_map::navi
          *
          * @param route_files Ordered list of route file paths to merge
          * @param callback Callback for initialization result
+         * @param h MapViewHandle to associate NavView with
          * @return True if initialization request is sent, false otherwise
          */
-        bool Init(const std::vector<std::string>& route_files, NaviInitCallback callback);
+        bool Init(const std::vector<std::string>& route_files, NaviInitCallback callback, MapViewHandle h = kDefaultMapViewHandle);
 
         /**
          * @brief Update navigation route
@@ -200,8 +204,15 @@ namespace baidu::rtos_map::navi
         void RegisterCompassCallbacks();
 
         void UnregisterCompassCallbacks();
-        
+
         void UnregisterLocationCallbacks();
+
+        /**
+         * @brief 开启或关闭导航过程中的轨迹录制
+         * 须在 StartNavi() 之前调用，默认不录制
+         * @param enable true 开启，false 关闭
+         */
+        void EnableTrackRecording(bool enable);
 
     private:
         /**

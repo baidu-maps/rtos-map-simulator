@@ -40,6 +40,15 @@ std::mutex g_server_mtx;
 std::mutex g_screenshot_mtx;
 MapCommandRequest* g_pending_screenshot_request = nullptr;
 
+struct CapturedScreenshot {
+    MapCommandRequest* request{nullptr};
+    SDL_Surface* surface{nullptr};
+    std::string path;
+    std::string error;
+};
+
+CapturedScreenshot g_captured_screenshot;
+
 enum class CommandType {
     Quit,
     Tap,
@@ -77,6 +86,18 @@ enum class CommandType {
     PoiSearchSelect,
     PoiSearchStatus,
     PoiSearchResults,
+    MecpInit,
+    MecpUninit,
+    MecpUpdateConfig,
+    MecpRequestData,
+    MecpQueryData,
+    MecpDeleteData,
+    MecpRecognize,
+    MecpRecognizeByAoiUid,
+    MecpPickupAoiList,
+    MecpPickupAoiByUid,
+    MecpLog,
+    MecpStatus,
 };
 
 struct MapCommandRequest {
@@ -98,6 +119,10 @@ struct MapCommandRequest {
     std::string path;
     std::string text;
     std::string center;
+    std::string uid;      // for mecp recognize-by-uid / pickup-aoi-by-uid
+    int encrypt{0};       // for mecp update-config
+    int place_type{13};   // for mecp request-data / pickup-aoi-list (default WATER=13)
+    int coord_type{2};    // for mecp coords (default BD09LL=2)
 
     std::mutex mutex;
     std::condition_variable cv;
@@ -420,6 +445,57 @@ std::string FormatPoiSearchSnapshot(const PoiSearchRuntimeSnapshot& snapshot, bo
     return oss.str();
 }
 
+std::string FormatMecpSnapshot(const MecpRuntimeSnapshot& snap) {
+    std::ostringstream oss;
+    oss << "{\"initialized\":" << BoolJson(snap.initialized)
+        << ",\"status_text\":" << JsonString(snap.status_text)
+        << ",\"dataset_count\":" << snap.local_datasets.size()
+        << ",\"datasets\":[";
+    bool first = true;
+    for (const auto& d : snap.local_datasets) {
+        if (!first) oss << ",";
+        first = false;
+        oss << "{\"hashcode\":" << JsonString(d.hashcode)
+            << ",\"city_name\":" << JsonString(d.city_name)
+            << ",\"lat\":" << d.lat
+            << ",\"lng\":" << d.lng
+            << ",\"place_type\":" << d.place_type
+            << "}";
+    }
+    oss << "],\"recognize_count\":" << snap.recognize_results.size();
+    if (!snap.recognize_results.empty()) {
+        const auto& r0 = snap.recognize_results[0];
+        oss << ",\"recognize_error\":" << r0.error_code
+            << ",\"recognize_result_count\":" << r0.results.size();
+        if (!r0.results.empty()) {
+            oss << ",\"first_uid\":" << JsonString(r0.results[0].uid)
+                << ",\"first_name\":" << JsonString(r0.results[0].name)
+                << ",\"in_aoi\":" << BoolJson(r0.results[0].is_in_aoi_area);
+        }
+    }
+    const auto& pr = snap.last_pickup_result;
+    oss << ",\"pickup_error\":" << pr.error_code
+        << ",\"pickup_aoi_count\":" << pr.aoi_count;
+    if (!pr.uids.empty()) {
+        oss << ",\"pickup_first_uid\":" << JsonString(pr.uids[0]);
+    }
+    oss << "}";
+    return oss.str();
+}
+
+std::string FormatMecpLog(const MecpRuntimeSnapshot& snap) {
+    std::ostringstream oss;
+    oss << "[";
+    bool first = true;
+    for (const auto& line : snap.log_lines) {
+        if (!first) oss << ",";
+        first = false;
+        oss << JsonString(line);
+    }
+    oss << "]";
+    return oss.str();
+}
+
 std::string HandleNaviCommand(const std::vector<std::string>& parts) {
     if (parts.size() < 2) {
         return "ERR usage: navi status | navi wait-progress target [timeout_ms] | navi pause | navi resume | navi pause-toggle | navi stop";
@@ -539,16 +615,22 @@ void WriteAll(int fd, const std::string& data) {
     }
 }
 
-std::string SaveRendererScreenshot(SDL_Renderer* renderer, const std::string& requested_path) {
+CapturedScreenshot CaptureRendererScreenshot(SDL_Renderer* renderer,
+                                             MapCommandRequest* request,
+                                             const std::string& requested_path) {
+    CapturedScreenshot capture;
+    capture.request = request;
     if (renderer == nullptr) {
-        return "ERR screenshot renderer unavailable";
+        capture.error = "ERR screenshot renderer unavailable";
+        return capture;
     }
 
     int renderer_width = 0;
     int renderer_height = 0;
     if (SDL_GetRendererOutputSize(renderer, &renderer_width, &renderer_height) != 0 ||
         renderer_width <= 0 || renderer_height <= 0) {
-        return std::string("ERR screenshot size failed: ") + SDL_GetError();
+        capture.error = std::string("ERR screenshot size failed: ") + SDL_GetError();
+        return capture;
     }
 
     // 原逻辑：截取整个 SDL window。
@@ -563,32 +645,42 @@ std::string SaveRendererScreenshot(SDL_Renderer* renderer, const std::string& re
     const int width = read_rect.w;
     const int height = read_rect.h;
 
-    const std::string path = requested_path.empty() ? DefaultScreenshotPath() : requested_path;
-    if (!EnsureParentDirectoryExists(path)) {
-        return "ERR screenshot mkdir failed: " + path;
+    capture.path = requested_path.empty() ? DefaultScreenshotPath() : requested_path;
+    if (!EnsureParentDirectoryExists(capture.path)) {
+        capture.error = "ERR screenshot mkdir failed: " + capture.path;
+        return capture;
     }
 
-    SDL_Surface* surface = SDL_CreateRGBSurfaceWithFormat(0, width, height, 32, SDL_PIXELFORMAT_ARGB8888);
-    if (surface == nullptr) {
-        return std::string("ERR screenshot surface failed: ") + SDL_GetError();
+    capture.surface = SDL_CreateRGBSurfaceWithFormat(
+        0, width, height, 32, SDL_PIXELFORMAT_ARGB8888);
+    if (capture.surface == nullptr) {
+        capture.error = std::string("ERR screenshot surface failed: ") + SDL_GetError();
+        return capture;
     }
 
     const int read_ok = SDL_RenderReadPixels(renderer, &read_rect, SDL_PIXELFORMAT_ARGB8888,
-                                             surface->pixels, surface->pitch);
+                                             capture.surface->pixels, capture.surface->pitch);
     if (read_ok != 0) {
-        std::string error = std::string("ERR screenshot read failed: ") + SDL_GetError();
-        SDL_FreeSurface(surface);
-        return error;
+        capture.error = std::string("ERR screenshot read failed: ") + SDL_GetError();
+        SDL_FreeSurface(capture.surface);
+        capture.surface = nullptr;
     }
+    return capture;
+}
 
-    const bool save_png = HasExtensionCaseInsensitive(path, ".png");
-    const int save_ok = save_png ? IMG_SavePNG(surface, path.c_str())
-                                 : SDL_SaveBMP(surface, path.c_str());
-    SDL_FreeSurface(surface);
+std::string SaveCapturedScreenshot(CapturedScreenshot& capture) {
+    if (!capture.error.empty()) {
+        return capture.error;
+    }
+    const bool save_png = HasExtensionCaseInsensitive(capture.path, ".png");
+    const int save_ok = save_png ? IMG_SavePNG(capture.surface, capture.path.c_str())
+                                 : SDL_SaveBMP(capture.surface, capture.path.c_str());
+    SDL_FreeSurface(capture.surface);
+    capture.surface = nullptr;
     if (save_ok != 0) {
         return std::string("ERR screenshot save failed: ") + SDL_GetError();
     }
-    return "OK screenshot " + path;
+    return "OK screenshot " + capture.path;
 }
 
 void CompleteRequest(MapCommandRequest& request, const std::string& result) {
@@ -853,6 +945,99 @@ std::string HandleCommand(const std::string& line) {
             return PushCommandAndWait(request);
         }
         return "ERR usage: poi-search nearby keyword center_lat,center_lng radius | poi-search select index | poi-search status | poi-search results";
+    }
+
+    if (cmd == "mecp") {
+        if (parts.size() < 2) {
+            return "ERR usage: mecp <subcommand> [args]";
+        }
+        const std::string& sub = parts[1];
+
+        if (sub == "init" && parts.size() == 2) {
+            MapCommandRequest request(CommandType::MecpInit);
+            return PushCommandAndWait(request);
+        }
+        if (sub == "uninit" && parts.size() == 2) {
+            MapCommandRequest request(CommandType::MecpUninit);
+            return PushCommandAndWait(request);
+        }
+        if (sub == "update-config" && parts.size() == 3) {
+            int enc = 0;
+            if (!ParseInt(parts[2], enc)) return "ERR invalid encrypt value";
+            MapCommandRequest request(CommandType::MecpUpdateConfig);
+            request.encrypt = enc;
+            return PushCommandAndWait(request);
+        }
+        if (sub == "request-data" && parts.size() == 4) {
+            double lat = 0.0, lng = 0.0;
+            if (!ParseDouble(parts[2], lat)) return "ERR invalid lat";
+            if (!ParseDouble(parts[3], lng)) return "ERR invalid lng";
+            MapCommandRequest request(CommandType::MecpRequestData);
+            request.lat = lat;
+            request.lng = lng;
+            request.coord_type = 2;
+            request.place_type = 13;
+            return PushCommandAndWait(request);
+        }
+        if (sub == "query" && parts.size() == 2) {
+            MapCommandRequest request(CommandType::MecpQueryData);
+            return PushCommandAndWait(request);
+        }
+        if (sub == "delete" && parts.size() == 3) {
+            MapCommandRequest request(CommandType::MecpDeleteData);
+            request.text = parts[2];
+            return PushCommandAndWait(request);
+        }
+        if (sub == "recognize" && parts.size() == 4) {
+            double lat = 0.0, lng = 0.0;
+            if (!ParseDouble(parts[2], lat)) return "ERR invalid lat";
+            if (!ParseDouble(parts[3], lng)) return "ERR invalid lng";
+            MapCommandRequest request(CommandType::MecpRecognize);
+            request.lat = lat;
+            request.lng = lng;
+            request.coord_type = 2;
+            request.place_type = 13;
+            return PushCommandAndWait(request);
+        }
+        if (sub == "recognize-by-uid" && parts.size() == 5) {
+            double lat = 0.0, lng = 0.0;
+            if (!ParseDouble(parts[2], lat)) return "ERR invalid lat";
+            if (!ParseDouble(parts[3], lng)) return "ERR invalid lng";
+            MapCommandRequest request(CommandType::MecpRecognizeByAoiUid);
+            request.lat = lat;
+            request.lng = lng;
+            request.coord_type = 2;
+            request.uid = parts[4];
+            return PushCommandAndWait(request);
+        }
+        if (sub == "pickup-aoi-list" && parts.size() == 5) {
+            double lat = 0.0, lng = 0.0;
+            int rad = 0;
+            if (!ParseDouble(parts[2], lat)) return "ERR invalid lat";
+            if (!ParseDouble(parts[3], lng)) return "ERR invalid lng";
+            if (!ParseInt(parts[4], rad)) return "ERR invalid radius";
+            MapCommandRequest request(CommandType::MecpPickupAoiList);
+            request.lat = lat;
+            request.lng = lng;
+            request.radius = rad;
+            request.coord_type = 2;
+            request.place_type = 13;
+            return PushCommandAndWait(request);
+        }
+        if (sub == "pickup-aoi-by-uid" && parts.size() == 3) {
+            MapCommandRequest request(CommandType::MecpPickupAoiByUid);
+            request.uid = parts[2];
+            return PushCommandAndWait(request);
+        }
+        if (sub == "log" && parts.size() == 2) {
+            MapCommandRequest request(CommandType::MecpLog);
+            return PushCommandAndWait(request);
+        }
+        if (sub == "status" && parts.size() == 2) {
+            MapCommandRequest request(CommandType::MecpStatus);
+            return PushCommandAndWait(request);
+        }
+        return "ERR usage: mecp init|uninit|update-config|request-data|query|delete|recognize|recognize-by-uid|pickup-aoi-list|pickup-aoi-by-uid|log|status";
     }
 
     if (cmd == "screenshot" || cmd == "snapshot") {
@@ -1131,6 +1316,72 @@ bool HandleMapCommandEvent(const SDL_Event& event, bool& should_quit, SDL_Render
     case CommandType::PoiSearchResults:
         result = "OK poi-search results " + FormatPoiSearchSnapshot(GetPoiSearchSnapshot(), true);
         break;
+    case CommandType::MecpInit:
+        MecpInit();
+        result = "OK mecp init " + FormatMecpSnapshot(GetMecpSnapshot());
+        break;
+    case CommandType::MecpUninit:
+        MecpUninit();
+        result = "OK mecp uninit";
+        break;
+    case CommandType::MecpUpdateConfig:
+        MecpUpdateConfig(request->encrypt != 0, std::string{});
+        result = "OK mecp update-config " + FormatMecpSnapshot(GetMecpSnapshot());
+        break;
+    case CommandType::MecpRequestData:
+        MecpRequestData(request->lat, request->lng,
+                        request->coord_type, request->place_type);
+        result = "OK mecp request-data " + FormatMecpSnapshot(GetMecpSnapshot());
+        break;
+    case CommandType::MecpQueryData:
+        MecpQueryData();
+        ProcessMapRenderEvent();
+        result = "OK mecp query " + FormatMecpSnapshot(GetMecpSnapshot());
+        break;
+    case CommandType::MecpDeleteData: {
+        {
+            const auto snap = GetMecpSnapshot();
+            int idx = -1;
+            for (int i = 0; i < static_cast<int>(snap.local_datasets.size()); ++i) {
+                if (snap.local_datasets[static_cast<size_t>(i)].hashcode == request->text) {
+                    idx = i;
+                    break;
+                }
+            }
+            if (idx >= 0) {
+                MecpSelectDataset(idx);
+            }
+        }
+        MecpDeleteSelected();
+        ProcessMapRenderEvent();
+        result = "OK mecp delete " + FormatMecpSnapshot(GetMecpSnapshot());
+        break;
+    }
+    case CommandType::MecpRecognize:
+        MecpRecognize(request->lat, request->lng,
+                      request->coord_type, request->place_type, 0, 0);
+        result = "OK mecp recognize " + FormatMecpSnapshot(GetMecpSnapshot());
+        break;
+    case CommandType::MecpRecognizeByAoiUid:
+        MecpRecognizeByAoiUid(request->lat, request->lng,
+                               request->coord_type, request->uid);
+        result = "OK mecp recognize-by-uid " + FormatMecpSnapshot(GetMecpSnapshot());
+        break;
+    case CommandType::MecpPickupAoiList:
+        MecpPickupAoiList(request->lat, request->lng,
+                           request->coord_type, request->radius, request->place_type);
+        result = "OK mecp pickup-aoi-list " + FormatMecpSnapshot(GetMecpSnapshot());
+        break;
+    case CommandType::MecpPickupAoiByUid:
+        MecpPickupAoiByUid(request->uid);
+        result = "OK mecp pickup-aoi-by-uid " + FormatMecpSnapshot(GetMecpSnapshot());
+        break;
+    case CommandType::MecpLog:
+        result = "OK mecp log " + FormatMecpLog(GetMecpSnapshot());
+        break;
+    case CommandType::MecpStatus:
+        result = "OK mecp status " + FormatMecpSnapshot(GetMecpSnapshot());
+        break;
     case CommandType::Screenshot:
         {
             std::lock_guard<std::mutex> lk(g_screenshot_mtx);
@@ -1148,12 +1399,7 @@ bool HandleMapCommandEvent(const SDL_Event& event, bool& should_quit, SDL_Render
     return true;
 }
 
-bool HasPendingMapScreenshotCommand() {
-    std::lock_guard<std::mutex> lk(g_screenshot_mtx);
-    return g_pending_screenshot_request != nullptr;
-}
-
-void CompletePendingMapScreenshotCommand(SDL_Renderer* renderer) {
+void CapturePendingMapScreenshotCommand(SDL_Renderer* renderer) {
     MapCommandRequest* request = nullptr;
     {
         std::lock_guard<std::mutex> lk(g_screenshot_mtx);
@@ -1163,7 +1409,17 @@ void CompletePendingMapScreenshotCommand(SDL_Renderer* renderer) {
     if (request == nullptr) {
         return;
     }
-    CompleteRequest(*request, SaveRendererScreenshot(renderer, request->path));
+    g_captured_screenshot = CaptureRendererScreenshot(renderer, request, request->path);
+}
+
+void CompleteCapturedMapScreenshotCommand() {
+    if (g_captured_screenshot.request == nullptr) {
+        return;
+    }
+    MapCommandRequest* request = g_captured_screenshot.request;
+    const std::string result = SaveCapturedScreenshot(g_captured_screenshot);
+    g_captured_screenshot = CapturedScreenshot{};
+    CompleteRequest(*request, result);
 }
 
 bool StartMapCommandServer(const MapCommandServerConfig& config) {

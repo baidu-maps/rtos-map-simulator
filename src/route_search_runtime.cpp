@@ -4,6 +4,7 @@
 #include "search/search_api.h"
 #include "v_config.h"
 #include "navi_api.h"
+#include "map_view_api.h"
 #endif
 #include "freertos_app.h"
 #include <cstdio>
@@ -74,7 +75,7 @@ void RouteSearchRuntime::RunRouteWalkingSearch() {
                             fprintf(stderr, "[RouteSearch] demo ok: walking route navi preview\n");
                         }
                         (void)PostMapRenderEvent();
-                    });
+                    }, GetActiveMapHandle());
                 if (!navi_ok) {
                     fprintf(stderr, "[RouteSearch] walking route (navi preview): NaviApi::Init rejected\n");
                     (void)PostMapRenderEvent();
@@ -145,7 +146,7 @@ void RouteSearchRuntime::RunRouteRidingSearch() {
                             fprintf(stderr, "[RouteSearch] demo ok: riding route navi preview\n");
                         }
                         (void)PostMapRenderEvent();
-                    });
+                    }, GetActiveMapHandle());
                 if (!navi_ok) {
                     fprintf(stderr, "[RouteSearch] riding route (navi preview): NaviApi::Init rejected\n");
                     (void)PostMapRenderEvent();

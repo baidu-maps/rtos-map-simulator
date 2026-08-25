@@ -8,6 +8,7 @@
 #ifndef CANVAS_CONTEXT_COMMON_INTERFACE_H
 #define CANVAS_CONTEXT_COMMON_INTERFACE_H
 
+#include <cstdint>
 #include <string>
 #include <memory>
 #include <functional>
@@ -68,6 +69,16 @@ public:
      * @param cap 端点样式（"butt", "round", "square"）
      */
     virtual void setLineCap(const std::string& cap) = 0;
+
+    /**
+     * @brief 设置线条虚线样式
+     * @param segments 虚线样式数组
+     * @note 例如，{5, 15} 表示每5像素画一条线段，然后空出15像素
+     * @note 默认情况下，线条是实线
+     * @note 如果传入空数组，则重置为实线
+     *
+     */
+    virtual void setLineDash(const std::vector<double>& segments) = 0;
 
     /**
      * @brief 获取线条端点样式

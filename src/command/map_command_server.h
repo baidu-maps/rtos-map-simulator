@@ -11,5 +11,5 @@ struct MapCommandServerConfig {
 bool StartMapCommandServer(const MapCommandServerConfig& config = {});
 void StopMapCommandServer();
 bool HandleMapCommandEvent(const SDL_Event& event, bool& should_quit, SDL_Renderer* renderer = nullptr);
-bool HasPendingMapScreenshotCommand();
-void CompletePendingMapScreenshotCommand(SDL_Renderer* renderer);
+void CapturePendingMapScreenshotCommand(SDL_Renderer* renderer);
+void CompleteCapturedMapScreenshotCommand();

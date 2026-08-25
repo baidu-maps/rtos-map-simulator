@@ -1,35 +1,14 @@
 #ifndef MAPSDK_COMMON_VIMAGE_H
 #define MAPSDK_COMMON_VIMAGE_H
 
-// #include "v_define.h"
-// #include "utils/v_log.h"
 #include "rtos/v_type.h"
+#include "ImageProviderCommonInterface.h"
 #include <string>
 #include <memory>
-#include <functional>
-
-#if defined(HONOR_PLATFORM)
-#include "honor_image.h"
-// #define IMAGE_TYPE OHOS::BDMapImage
-#define IMAGE_TYPE std::string
-#elif defined(SIKEY_PLATFORM)
-#define IMAGE_TYPE std::string
-#else
-#ifndef IMAGE_TYPE
-// #define IMAGE_TYPE sglui::gfx::Image
-#define IMAGE_TYPE std::string
-#endif
-#endif
-
 
 namespace baidu::rtos_map::image {
 class VImage {
 public:
-    // 图像创建函数类型
-    using ImageCreateByPathFunc = std::function<std::shared_ptr<IMAGE_TYPE>(const std::string&, VInt, VInt)>;
-    using ImageCreateByDataFunc = std::function<std::shared_ptr<IMAGE_TYPE>(const char*, VUInt, VInt, VInt)>;
-
-    void setRenderData(std::shared_ptr<IMAGE_TYPE> newData);
     // 图像信息结构
     struct ImageInfo {
     std::string mImagePath;
@@ -41,12 +20,11 @@ public:
 
 private:
     ImageInfo info;
-    std::shared_ptr<IMAGE_TYPE> imageObj;
+    std::shared_ptr<void> imageObj;
     bool isLoaded = false;
 
-    // 静态创建函数，由外部在程序初始化时设置（定义见 v_image.cpp）
-    static ImageCreateByPathFunc createFuncByPath;
-    static ImageCreateByDataFunc createFuncByData;
+    // 全局图片创建能力提供者，由 SDK 按平台宏自动装配（见 LayerMgr）或应用侧手动注入
+    static std::shared_ptr<ImageProviderCommonInterface> imageProvider_;
 
     bool loadImageByPath();
     bool loadImageByData(const char* data, VUInt dataSize, VInt w, VInt h);
@@ -64,8 +42,8 @@ public:
 
     ~VImage();
 
-    static void SetImageCreateByPathFunc(ImageCreateByPathFunc func);
-    static void SetImageCreateByDataFunc(ImageCreateByDataFunc func);
+    static void SetImageProvider(std::shared_ptr<ImageProviderCommonInterface> provider);
+    void setRenderData(std::shared_ptr<void> newData);
 
     VInt getWidth() const;
     VInt getHeight() const;

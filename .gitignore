@@ -13,3 +13,4 @@ deploy/*
 .DS_Store
 libs/freertos/*
 *.log
+dist_macos/*

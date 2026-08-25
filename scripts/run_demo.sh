@@ -143,16 +143,29 @@ fi
 cp -r "${APP_DIR}" "${BUILD_APP_DIR}"
 echo "[run_demo] 已同步 app 资源到: ${BUILD_APP_DIR}"
 
-# 同步 CA 证书到 build/certs（仅 Windows 需要）
+# 同步 CA 证书到 build/certs（Windows MSYS / macOS OpenSSL libcurl 需要）
+CA_BUNDLE_SRC=""
 if [[ "${PLATFORM}" == "windows" ]]; then
   CA_BUNDLE_SRC="/mingw64/etc/ssl/certs/ca-bundle.crt"
-  if [[ -f "${CA_BUNDLE_SRC}" ]]; then
-    mkdir -p "${BUILD_CERTS_DIR}"
-    cp -f "${CA_BUNDLE_SRC}" "${BUILD_CERTS_DIR}/ca-bundle.crt"
-    echo "[run_demo] 已同步 CA 证书到: ${BUILD_CERTS_DIR}/ca-bundle.crt"
-  else
-    echo "[run_demo][WARN] 未找到 CA 证书: ${CA_BUNDLE_SRC}"
-  fi
+elif [[ "${PLATFORM}" == "macos" ]]; then
+  for probe in \
+    "/opt/homebrew/etc/openssl@3/cert.pem" \
+    "/opt/homebrew/etc/ca-certificates/cert.pem" \
+    "/usr/local/etc/openssl@3/cert.pem" \
+    "/usr/local/etc/openssl/cert.pem" \
+    "/etc/ssl/cert.pem"; do
+    if [[ -f "${probe}" ]]; then
+      CA_BUNDLE_SRC="${probe}"
+      break
+    fi
+  done
+fi
+if [[ -n "${CA_BUNDLE_SRC}" ]]; then
+  mkdir -p "${BUILD_CERTS_DIR}"
+  cp -f "${CA_BUNDLE_SRC}" "${BUILD_CERTS_DIR}/ca-bundle.crt"
+  echo "[run_demo] 已同步 CA 证书到: ${BUILD_CERTS_DIR}/ca-bundle.crt (from ${CA_BUNDLE_SRC})"
+elif [[ "${PLATFORM}" == "windows" || "${PLATFORM}" == "macos" ]]; then
+  echo "[run_demo][WARN] 未找到 CA 证书，HTTPS 请求可能失败"
 fi
 
 LOG_FILE="${LOG_DIR}/run_${TS}_${BUILD_MODE}.log"
@@ -192,7 +205,7 @@ else
   LAST_STEP="build_mapsdk_host"
   pushd "${MAPSDK_DIR}" >/dev/null
   if [[ "${BUILD_MODE}" == "debug" ]]; then
-    ./build.sh -host -debug -rebuild 2>&1 | tee -a "${LOG_FILE}"
+    ./build.sh -host -debug 2>&1 | tee -a "${LOG_FILE}"
     # ./build.sh -host -debug 2>&1 | tee -a "${LOG_FILE}"
   else
     # ./build.sh -host 2>&1 | tee -a "${LOG_FILE}"
