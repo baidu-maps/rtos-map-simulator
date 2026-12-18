@@ -86,6 +86,11 @@ enum class CommandType {
     PoiSearchSelect,
     PoiSearchStatus,
     PoiSearchResults,
+    GeocodeSearchSetKeyword,
+    GeocodeSearchSetCity,
+    GeocodeSearchRun,
+    GeocodeSearchSelect,
+    GeocodeSearchStatus,
     MecpInit,
     MecpUninit,
     MecpUpdateConfig,
@@ -219,24 +224,22 @@ std::string JoinParts(const std::vector<std::string>& parts, size_t begin, size_
 
 std::string FormatDemoList() {
     return "OK demo list [{\"id\":0,\"name\":\"DefaultMap\"},"
-           "{\"id\":1,\"name\":\"GeoJSONPathOverview\"},"
            "{\"id\":2,\"name\":\"DrawMarker\"},"
            "{\"id\":3,\"name\":\"OfflineDownload\"},"
            "{\"id\":4,\"name\":\"RouteTileDownload\"},"
-           "{\"id\":5,\"name\":\"WalkingRoutePlan\"},"
-           "{\"id\":6,\"name\":\"WalkingRouteNaviPreview\"},"
-           "{\"id\":7,\"name\":\"WalkingRouteNavi\"},"
+           "{\"id\":7,\"name\":\"WalkingGuidebookNavi\"},"
            "{\"id\":8,\"name\":\"RouteSearch\"},"
            "{\"id\":9,\"name\":\"ReverseGeocode\"},"
-           "{\"id\":10,\"name\":\"PoiSearch\"}]";
+           "{\"id\":10,\"name\":\"PoiSearch\"},"
+           "{\"id\":13,\"name\":\"GeocodeSearch\"}]";
 }
 
 std::string FormatHelp(const std::string& topic) {
     if (topic.empty()) {
         return
             "OK help\n"
-            "Usage: help [general|map|demo|navi|offline|route-tile|reverse-geocode|poi-search]\n"
-            "Topics: general, map, demo, navi, offline, route-tile, reverse-geocode, poi-search";
+            "Usage: help [general|map|demo|navi|offline|route-tile|reverse-geocode|poi-search|geocode-search]\n"
+            "Topics: general, map, demo, navi, offline, route-tile, reverse-geocode, poi-search, geocode-search";
     }
     if (topic == "general") {
         return
@@ -310,6 +313,15 @@ std::string FormatHelp(const std::string& topic) {
             "  poi-search select index\n"
             "  poi-search status\n"
             "  poi-search results";
+    }
+    if (topic == "geocode-search") {
+        return
+            "OK help geocode-search\n"
+            "  geocode-search set-keyword name\n"
+            "  geocode-search set-city city\n"
+            "  geocode-search run\n"
+            "  geocode-search select index\n"
+            "  geocode-search status";
     }
     return "ERR unknown help topic: " + topic;
 }
@@ -435,6 +447,37 @@ std::string FormatPoiSearchSnapshot(const PoiSearchRuntimeSnapshot& snapshot, bo
             oss << "{\"index\":" << i
                 << ",\"name\":" << JsonString(item.name)
                 << ",\"distance_m\":" << item.distance_m
+                << ",\"latitude\":" << item.latitude
+                << ",\"longitude\":" << item.longitude
+                << "}";
+        }
+        oss << "]";
+    }
+    oss << "}";
+    return oss.str();
+}
+
+std::string FormatGeocodeSearchSnapshot(const GeoCodeSearchRuntimeSnapshot& snapshot, bool include_results) {
+    std::ostringstream oss;
+    oss << "{\"keyword\":" << JsonString(snapshot.keyword)
+        << ",\"city\":" << JsonString(snapshot.city)
+        << ",\"searching\":" << BoolJson(snapshot.searching)
+        << ",\"selected_index\":" << snapshot.selected_index
+        << ",\"list_hint\":" << JsonString(snapshot.list_hint)
+        << ",\"result_count\":" << snapshot.results.size();
+    if (include_results) {
+        oss << ",\"results\":[";
+        for (size_t i = 0; i < snapshot.results.size(); ++i) {
+            if (i > 0) {
+                oss << ",";
+            }
+            const auto& item = snapshot.results[i];
+            oss << "{\"index\":" << i
+                << ",\"name\":" << JsonString(item.name)
+                << ",\"level\":" << JsonString(item.level)
+                << ",\"precise\":" << BoolJson(item.precise)
+                << ",\"confidence\":" << item.confidence
+                << ",\"comprehension\":" << item.comprehension
                 << ",\"latitude\":" << item.latitude
                 << ",\"longitude\":" << item.longitude
                 << "}";
@@ -947,6 +990,35 @@ std::string HandleCommand(const std::string& line) {
         return "ERR usage: poi-search nearby keyword center_lat,center_lng radius | poi-search select index | poi-search status | poi-search results";
     }
 
+    if (cmd == "geocode-search") {
+        if (parts.size() == 3 && parts[1] == "set-keyword") {
+            MapCommandRequest request(CommandType::GeocodeSearchSetKeyword);
+            request.text = parts[2];
+            return PushCommandAndWait(request);
+        }
+        if (parts.size() >= 3 && parts[1] == "set-city") {
+            MapCommandRequest request(CommandType::GeocodeSearchSetCity);
+            request.text = JoinParts(parts, 2, parts.size());
+            return PushCommandAndWait(request);
+        }
+        if (parts.size() == 2 && parts[1] == "run") {
+            MapCommandRequest request(CommandType::GeocodeSearchRun);
+            return PushCommandAndWait(request);
+        }
+        if (parts.size() == 3 && parts[1] == "select") {
+            int index = 0;
+            if (!ParseInt(parts[2], index)) return "ERR invalid geocode-search index";
+            MapCommandRequest request(CommandType::GeocodeSearchSelect);
+            request.index = index;
+            return PushCommandAndWait(request);
+        }
+        if (parts.size() == 2 && parts[1] == "status") {
+            MapCommandRequest request(CommandType::GeocodeSearchStatus);
+            return PushCommandAndWait(request);
+        }
+        return "ERR usage: geocode-search set-keyword name | geocode-search set-city city | geocode-search run | geocode-search select index | geocode-search status";
+    }
+
     if (cmd == "mecp") {
         if (parts.size() < 2) {
             return "ERR usage: mecp <subcommand> [args]";
@@ -1315,6 +1387,25 @@ bool HandleMapCommandEvent(const SDL_Event& event, bool& should_quit, SDL_Render
         break;
     case CommandType::PoiSearchResults:
         result = "OK poi-search results " + FormatPoiSearchSnapshot(GetPoiSearchSnapshot(), true);
+        break;
+    case CommandType::GeocodeSearchSetKeyword:
+        SetGeocodeSearchKeyword(request->text.c_str());
+        result = "OK geocode-search set-keyword " + FormatGeocodeSearchSnapshot(GetGeocodeSearchSnapshot(), false);
+        break;
+    case CommandType::GeocodeSearchSetCity:
+        SetGeocodeSearchCity(request->text.c_str());
+        result = "OK geocode-search set-city " + FormatGeocodeSearchSnapshot(GetGeocodeSearchSnapshot(), false);
+        break;
+    case CommandType::GeocodeSearchRun:
+        RunGeocodeSearch();
+        result = "OK geocode-search run " + FormatGeocodeSearchSnapshot(GetGeocodeSearchSnapshot(), true);
+        break;
+    case CommandType::GeocodeSearchSelect:
+        SelectGeocodeSearchResult(request->index);
+        result = "OK geocode-search select " + FormatGeocodeSearchSnapshot(GetGeocodeSearchSnapshot(), true);
+        break;
+    case CommandType::GeocodeSearchStatus:
+        result = "OK geocode-search status " + FormatGeocodeSearchSnapshot(GetGeocodeSearchSnapshot(), true);
         break;
     case CommandType::MecpInit:
         MecpInit();

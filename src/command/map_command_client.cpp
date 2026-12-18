@@ -48,6 +48,11 @@ void PrintUsage(const char* argv0) {
                  "  poi-search nearby KEYWORD CENTER_LAT,CENTER_LNG RADIUS\n"
                  "  poi-search select INDEX\n"
                  "  poi-search status|results\n"
+                 "  geocode-search set-keyword NAME\n"
+                 "  geocode-search set-city CITY\n"
+                 "  geocode-search run\n"
+                 "  geocode-search select INDEX\n"
+                 "  geocode-search status\n"
                  "  screenshot [PATH]\n",
                  argv0);
 }

@@ -3,6 +3,8 @@
 #include <SDL.h>
 #include <SDL_ttf.h>
 
+#include "app_config.h"
+
 namespace {
 void DrawSimpleText(SDL_Renderer* renderer, TTF_Font* font, const std::string& text, int x, int y, SDL_Color color) {
     if (!renderer || !font || text.empty()) {
@@ -31,6 +33,11 @@ void RenderWalkingRoutePlanPage(SDL_Renderer* renderer, TTF_Font* font, int widt
     if (!renderer) {
         return;
     }
+#if SHOW_DEMO_STATUS_TEXT
     DrawSimpleText(renderer, font, title.c_str(), 16, 14, SDL_Color{255, 255, 255, 255});
     DrawSimpleText(renderer, font, status, 16, 42, SDL_Color{220, 220, 220, 255});
+#else
+    (void)title;
+    (void)status;
+#endif
 }

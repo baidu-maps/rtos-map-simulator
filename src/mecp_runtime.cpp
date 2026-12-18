@@ -4,8 +4,8 @@
 #include <cstring>
 
 #if ENABLE_MAPSDK && defined(ENABLE_MECP)
-#include "mecp/rtos_mecp.h"
-#include "mecp/rtos_mecp_types.h"
+#include "mecp/include/rtos_mecp.h"
+#include "mecp/include/rtos_mecp_types.h"
 #endif
 
 #if ENABLE_MAPSDK

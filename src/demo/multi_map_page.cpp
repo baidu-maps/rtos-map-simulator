@@ -7,9 +7,9 @@
 #include <chrono>
 
 #if ENABLE_MAPSDK
-#include "auth_license_api.h"
-#include "base_api.h"
-#include "map_view_api.h"
+#include "auth/auth_license_api.h"
+#include "base/base_api.h"
+#include "view/map_view_api.h"
 #include "MapCanvasImpl.h"
 #include "freertos_app.h"
 #include <memory>

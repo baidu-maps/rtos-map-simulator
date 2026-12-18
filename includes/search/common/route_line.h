@@ -13,7 +13,7 @@
 #include "route_node.h"
 #include "route_step.h"
 #include "route_search_type.h"
-#include "../search_namespace.h"
+#include "search_namespace.h"
 
 NAMESPACE_BAIDU_SEARCH_USE
 NAMESPACE_BAIDU_SEARCH_BEGIN
@@ -99,6 +99,57 @@ public:
      * @brief 路线中的所有路段
      */
     std::vector<std::shared_ptr<RidingStep>> steps;
+};
+
+/**
+ * @class MotorcycleRouteLine
+ * @brief 此类表示一条摩托车路线
+ */
+class MotorcycleRouteLine : public RouteLine
+{
+public:
+    /**
+     * @brief 构造函数
+     */
+    MotorcycleRouteLine();
+    /**
+     * @brief 析构函数
+     */
+    ~MotorcycleRouteLine();
+    /**
+     * @brief 方案标签，如"拥堵少"
+     */
+    std::string tag;
+
+    /**
+     * @brief 出租车费用 单位： 元
+     */
+    int taxiFee = 0;
+
+    /**
+     * @brief 路线道路收费（预估） 单位： 元
+     */
+    int toll = 0;
+
+    /**
+     * @brief 收费路段里程 单位： 米
+     */
+    int tollDistance = 0;
+
+    /**
+     * @brief 限行状态（0：无限行，1：已规避限行，2：无法规避限行，3：疫情相关信息）
+     */
+    int restrictionStatus = 0;
+
+    /**
+     * @brief 限行提示语，多条以英文竖线分隔
+     */
+    std::string restrictionDesc;
+
+    /**
+     * @brief 路线中的所有路段
+     */
+    std::vector<std::shared_ptr<MotorcycleStep>> steps;
 };
 
 /**

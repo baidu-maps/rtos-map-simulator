@@ -18,6 +18,9 @@ option(MAPSDK_ENABLE_BVT "Enable BVT tile feature (requires BVT-enabled .a)" ON)
 option(MAPSDK_ENABLE_OFFLINE "Enable offline map feature (requires OFFLINE-enabled .a)" ON)
 option(MAPSDK_ENABLE_MECP "Enable MECP feature (requires MECP-enabled .a)" ON)
 
+# 模拟器专属开关（与 mapsdk 功能宏无关）：是否绘制表盘视口蒙版（圆角/圆形四角遮罩）
+option(DISABLE_WATCH_VIEWPORT_MASK "Disable watch viewport mask overlay in simulator" ON)
+
 # ---------------------------------------------------------------------------
 # 默认路径（相对工程目录，可用 -D 覆盖）
 # ---------------------------------------------------------------------------
@@ -40,7 +43,7 @@ message(STATUS "FreeRTOS KERNEL_DIR: ${KERNEL_DIR}")
 if(WIN32)
     set(MAPSDK_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../../map_for_simulator/baidu/openmap-client/mapsdk-rtos" CACHE PATH "mapsdk-rtos root")
 else()
-    set(MAPSDK_ROOT "/Volumes/MyPassport/work/RTOS/map_for_Honor_0522_dev/baidu/openmap-client/mapsdk-rtos" CACHE PATH "mapsdk-rtos root")
+    set(MAPSDK_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../../sdk/baidu/openmap-client/mapsdk-rtos" CACHE PATH "mapsdk-rtos root")
 endif()
 set(QUICKJS_ROOT "${CMAKE_SOURCE_DIR}/third_party/quickjs" CACHE PATH "QuickJS root")
 
@@ -145,9 +148,32 @@ else()
 endif()
 
 # ---------------------------------------------------------------------------
-# 平台适配层：共用实现在 src/adapter_impl/，平台入口在子目录
+# 平台适配层：实现放在 src/adapter/src/，头文件布局与 mapsdk-rtos 对齐
+#   includes/              ← mapsdk-rtos/includes（公开 API，由 sync_includes.sh 同步）
+#   src/adapter/common/    ← mapsdk-rtos/src/adapter/common（接入契约，同步）
+#   src/adapter/src/       ← 模拟器适配实现（含 bd_map_* 契约 platform_adapter_impl.c）
+#   src/adapter/simulator/ ← 模拟器自有适配头（MapCanvasImpl.h 等）
 # ---------------------------------------------------------------------------
-set(ADAPTER_DIR "${CMAKE_SOURCE_DIR}/src/adapter_impl")
+set(ADAPTER_DIR "${CMAKE_SOURCE_DIR}/src/adapter/src")
+
+# 公开 API / 接入契约头须连同所有子目录一起加入 -I（与 app-sdk 接入规范一致）
+file(GLOB_RECURSE _MAPSDK_INC_ENTRIES LIST_DIRECTORIES true CONFIGURE_DEPENDS
+    "${CMAKE_SOURCE_DIR}/includes/*")
+file(GLOB_RECURSE _ADAPTER_INC_ENTRIES LIST_DIRECTORIES true CONFIGURE_DEPENDS
+    "${CMAKE_SOURCE_DIR}/src/adapter/common/*")
+set(MAPSDK_INCLUDE_DIRS "${CMAKE_SOURCE_DIR}/includes")
+foreach(_d ${_MAPSDK_INC_ENTRIES})
+    if(IS_DIRECTORY "${_d}")
+        list(APPEND MAPSDK_INCLUDE_DIRS "${_d}")
+    endif()
+endforeach()
+set(ADAPTER_INCLUDE_DIRS "${CMAKE_SOURCE_DIR}/src/adapter/common")
+foreach(_d ${_ADAPTER_INC_ENTRIES})
+    if(IS_DIRECTORY "${_d}")
+        list(APPEND ADAPTER_INCLUDE_DIRS "${_d}")
+    endif()
+endforeach()
+set(SIMULATOR_ADAPTER_INCLUDE_DIR "${CMAKE_SOURCE_DIR}/src/adapter/simulator")
 set(ADAPTER_SHARED_SOURCES
     "${ADAPTER_DIR}/MapClockImpl.cpp"
     "${ADAPTER_DIR}/MapEventImpl.cpp"
@@ -161,13 +187,22 @@ set(ADAPTER_SHARED_SOURCES
     "${ADAPTER_DIR}/MapTimerImpl.cpp"
     "${ADAPTER_DIR}/map_canvas_impl.cpp"
     "${ADAPTER_DIR}/mapsdk_network_stub.cpp"
+    "${ADAPTER_DIR}/mapsdk_websocket_stub.cpp"
+    "${ADAPTER_DIR}/ws_frame.cpp"
+    "${ADAPTER_DIR}/platform_adapter_impl.c"
 )
 if(WIN32)
-    set(ADAPTER_ENTRY "${ADAPTER_DIR}/windows/win_map_adapter.cpp")
+    set(ADAPTER_PLATFORM_SOURCES
+        "${ADAPTER_DIR}/windows/win_map_adapter.cpp"
+        "${ADAPTER_DIR}/windows/win_ws_socket.cpp"
+    )
 else()
-    set(ADAPTER_ENTRY "${ADAPTER_DIR}/posix/posix_map_adapter.cpp")
+    set(ADAPTER_PLATFORM_SOURCES
+        "${ADAPTER_DIR}/posix/posix_map_adapter.cpp"
+        "${ADAPTER_DIR}/posix/posix_ws_socket.cpp"
+    )
 endif()
-set(ADAPTER_SOURCES ${ADAPTER_ENTRY} ${ADAPTER_SHARED_SOURCES})
+set(ADAPTER_SOURCES ${ADAPTER_PLATFORM_SOURCES} ${ADAPTER_SHARED_SOURCES})
 
 set(APP_SOURCES
     src/main.cpp
@@ -179,18 +214,20 @@ set(APP_SOURCES
     src/offline_runtime.cpp
     src/reverse_geocode_runtime.cpp
     src/route_search_runtime.cpp
+    src/route_navi_demo.cpp
     src/poi_search_runtime.cpp
+    src/geocode_search_runtime.cpp
     src/route_tile_runtime.cpp
     src/utils.cpp
     src/demo/default_map_page.cpp
     src/demo/draw_marker_page.cpp
-    src/demo/geojson_path_overview_page.cpp
     src/demo/walking_route_plan_page.cpp
     src/demo/offline_download_page.cpp
     src/demo/route_tile_download_page.cpp
     src/demo/reverse_geocode_page.cpp
     src/demo/route_search_page.cpp
     src/demo/poi_search_page.cpp
+    src/demo/geocode_search_page.cpp
     src/demo/multi_map_page.cpp
     src/demo/mecp_page.cpp
     src/mecp_runtime.cpp
@@ -214,7 +251,7 @@ endif()
 
 if(BUILD_API_TEST)
     set(API_TEST_ADAPTER_SOURCES
-        "${ADAPTER_ENTRY}"
+        ${ADAPTER_PLATFORM_SOURCES}
         "${ADAPTER_DIR}/MapClockImpl.cpp"
         "${ADAPTER_DIR}/MapFileImpl.cpp"
         "${ADAPTER_DIR}/MapFileUtilImpl.cpp"
@@ -223,6 +260,9 @@ if(BUILD_API_TEST)
         "${ADAPTER_DIR}/MapPlatformUtilImpl.cpp"
         "${ADAPTER_DIR}/MapThreadImpl.cpp"
         "${ADAPTER_DIR}/mapsdk_network_stub.cpp"
+        "${ADAPTER_DIR}/mapsdk_websocket_stub.cpp"
+        "${ADAPTER_DIR}/ws_frame.cpp"
+        "${ADAPTER_DIR}/platform_adapter_impl.c"
     )
 
     add_executable(api_test
@@ -238,29 +278,9 @@ if(BUILD_API_TEST)
         "${ADAPTER_DIR}"
         "${ADAPTER_DIR}/posix"
         "${ADAPTER_DIR}/windows"
-        "${CMAKE_SOURCE_DIR}/includes"
-        "${CMAKE_SOURCE_DIR}/includes/search"
-        "${CMAKE_SOURCE_DIR}/includes/map"
-        "${CMAKE_SOURCE_DIR}/includes/adapter/common"
-        "${CMAKE_SOURCE_DIR}/includes/adapter/common/base"
-        "${CMAKE_SOURCE_DIR}/includes/adapter/common/base/common"
-        "${CMAKE_SOURCE_DIR}/includes/adapter/common/fetch"
-        "${CMAKE_SOURCE_DIR}/includes/adapter/common/compass"
-        "${CMAKE_SOURCE_DIR}/includes/adapter/common/device"
-        "${CMAKE_SOURCE_DIR}/includes/adapter/common/location"
-        "${CMAKE_SOURCE_DIR}/includes/adapter/platform/simulator/adapter"
-        "${MAPSDK_ROOT}"
-        "${MAPSDK_ROOT}/src"
-        "${MAPSDK_ROOT}/src/base"
-        "${MAPSDK_ROOT}/src/license"
-        "${MAPSDK_ROOT}/src/navi"
-        "${MAPSDK_ROOT}/src/navi/location"
-        "${MAPSDK_ROOT}/src/offline"
-        "${MAPSDK_ROOT}/src/search"
-        "${MAPSDK_ROOT}/src/search/common"
-        "${MAPSDK_ROOT}/src/utils"
-        "${MAPSDK_ROOT}/src/utils/json"
-        "${MAPSDK_ROOT}/src/utils/nanopb"
+        "${SIMULATOR_ADAPTER_INCLUDE_DIR}"
+        ${MAPSDK_INCLUDE_DIRS}
+        ${ADAPTER_INCLUDE_DIRS}
     )
 endif()
 
@@ -275,6 +295,7 @@ target_include_directories(mapapp_demo PRIVATE
     "${ADAPTER_DIR}"
     "${ADAPTER_DIR}/posix"
     "${ADAPTER_DIR}/windows"
+    "${SIMULATOR_ADAPTER_INCLUDE_DIR}"
 )
 
 if(NOT WIN32)
@@ -374,6 +395,13 @@ else()
     endif()
 endif()
 
+if(DISABLE_WATCH_VIEWPORT_MASK)
+    target_compile_definitions(mapapp_demo PRIVATE DISABLE_WATCH_VIEWPORT_MASK=1)
+    message(STATUS "DISABLE_WATCH_VIEWPORT_MASK=1, watch viewport mask disabled")
+else()
+    message(STATUS "DISABLE_WATCH_VIEWPORT_MASK=0, watch viewport mask enabled")
+endif()
+
 # ---------------------------------------------------------------------------
 # MAPSDK（可选）
 # ---------------------------------------------------------------------------
@@ -383,7 +411,8 @@ function(mapsdk_read_mk_flag MK_PATH FLAG_NAME OUT_VAR)
         return()
     endif()
     file(READ "${MK_PATH}" _mk_content)
-    string(REGEX MATCH "${FLAG_NAME}[ \t]*=[ \t]*([01])" _m "${_mk_content}")
+    # 兼容 build-new.mk 里的三种写法：FLAG = 1 / FLAG ?= 1 / FLAG := 1
+    string(REGEX MATCH "${FLAG_NAME}[ \t]*[?:]?=[ \t]*([01])" _m "${_mk_content}")
     if(CMAKE_MATCH_1)
         set(${OUT_VAR} "${CMAKE_MATCH_1}" PARENT_SCOPE)
     endif()
@@ -411,6 +440,9 @@ if(ENABLE_MAPSDK)
         if(NOT EXISTS "${MAPSDK_LOCAL_HEADERS_ROOT}")
             message(FATAL_ERROR "Local SDK headers not found: ${MAPSDK_LOCAL_HEADERS_ROOT}")
         endif()
+        if(NOT EXISTS "${CMAKE_SOURCE_DIR}/src/adapter/common")
+            message(FATAL_ERROR "Local adapter contract headers not found: ${CMAKE_SOURCE_DIR}/src/adapter/common")
+        endif()
         target_compile_definitions(mapapp_demo PRIVATE ENABLE_MAPSDK=1 RTOS_SIMULATOR=1)
 
         # 功能宏：MAPSDK_LIB_PATH 模式直接用 CMake option；否则读 build-new.mk
@@ -418,6 +450,8 @@ if(ENABLE_MAPSDK)
             set(_BVT_ENABLED ${MAPSDK_ENABLE_BVT})
             set(_OFFLINE_ENABLED ${MAPSDK_ENABLE_OFFLINE})
             set(_MECP_ENABLED ${MAPSDK_ENABLE_MECP})
+            set(_LAMP_ENABLED OFF)
+            set(_WEBSOCKET_ENABLED OFF)
             if(NOT _BVT_ENABLED)
                 set(_OFFLINE_ENABLED OFF)
                 set(_MECP_ENABLED OFF)
@@ -426,6 +460,16 @@ if(ENABLE_MAPSDK)
             mapsdk_read_mk_flag("${MAPSDK_ROOT}/src/build-new.mk" "ENABLE_BVT" _bvt_val)
             mapsdk_read_mk_flag("${MAPSDK_ROOT}/src/build-new.mk" "ENABLE_OFFLINE" _offline_val)
             mapsdk_read_mk_flag("${MAPSDK_ROOT}/src/build-new.mk" "ENABLE_MECP" _mecp_val)
+            mapsdk_read_mk_flag("${MAPSDK_ROOT}/src/build-new.mk" "ENABLE_LAMP" _lamp_val)
+            set(_LAMP_ENABLED FALSE)
+            if(_lamp_val STREQUAL "1")
+                set(_LAMP_ENABLED TRUE)
+            endif()
+            mapsdk_read_mk_flag("${MAPSDK_ROOT}/src/build-new.mk" "ENABLE_WEBSOCKET" _websocket_val)
+            set(_WEBSOCKET_ENABLED FALSE)
+            if(_websocket_val STREQUAL "1" AND _LAMP_ENABLED)
+                set(_WEBSOCKET_ENABLED TRUE)
+            endif()
             set(_BVT_ENABLED FALSE)
             set(_OFFLINE_ENABLED FALSE)
             set(_MECP_ENABLED FALSE)
@@ -456,28 +500,29 @@ if(ENABLE_MAPSDK)
 
         if(_MECP_ENABLED)
             target_compile_definitions(mapapp_demo PRIVATE ENABLE_MECP=1)
-            target_include_directories(mapapp_demo PRIVATE
-                "${MAPSDK_LOCAL_HEADERS_ROOT}/mecp"
-            )
             message(STATUS "mapsdk ENABLE_MECP=1, mecp demo uses mecp API")
         else()
             message(STATUS "mapsdk ENABLE_MECP=0, mecp demo stubbed")
         endif()
 
+        if(_LAMP_ENABLED)
+            target_compile_definitions(mapapp_demo PRIVATE ENABLE_LAMP=1)
+            message(STATUS "mapsdk ENABLE_LAMP=1, lamp countdown demo enabled")
+        else()
+            message(STATUS "mapsdk ENABLE_LAMP=0, lamp countdown demo stubbed")
+        endif()
+
+        # 巡航演示随 ENABLE_LAMP 开启；ENABLE_WEBSOCKET 只决定 SDK 内部走长连接还是 webapi
+        if(_WEBSOCKET_ENABLED)
+            target_compile_definitions(mapapp_demo PRIVATE ENABLE_WEBSOCKET=1)
+            message(STATUS "mapsdk ENABLE_WEBSOCKET=1, cruise uses long connection")
+        else()
+            message(STATUS "mapsdk ENABLE_WEBSOCKET=0, cruise uses webapi")
+        endif()
+
         target_include_directories(mapapp_demo PRIVATE
-            "${MAPSDK_LOCAL_HEADERS_ROOT}"
-            "${MAPSDK_LOCAL_HEADERS_ROOT}/search"
-            "${MAPSDK_LOCAL_HEADERS_ROOT}/map"
-            "${MAPSDK_LOCAL_HEADERS_ROOT}/adapter/common"
-            "${MAPSDK_LOCAL_HEADERS_ROOT}/adapter/common/base"
-            "${MAPSDK_LOCAL_HEADERS_ROOT}/adapter/common/base/common"
-            "${MAPSDK_LOCAL_HEADERS_ROOT}/adapter/common/canvas/common"
-            "${MAPSDK_LOCAL_HEADERS_ROOT}/adapter/common/fetch"
-            "${MAPSDK_LOCAL_HEADERS_ROOT}/adapter/common/compass"
-            "${MAPSDK_LOCAL_HEADERS_ROOT}/adapter/common/device"
-            "${MAPSDK_LOCAL_HEADERS_ROOT}/adapter/common/location"
-            "${MAPSDK_LOCAL_HEADERS_ROOT}/adapter/platform/simulator/adapter"
-            "${MAPSDK_LOCAL_HEADERS_ROOT}/adapter/platform/simulator/canvas"
+            ${MAPSDK_INCLUDE_DIRS}
+            ${ADAPTER_INCLUDE_DIRS}
         )
         target_link_libraries(mapapp_demo PRIVATE "${MAPSDK_LIB}")
         if(BUILD_API_TEST)

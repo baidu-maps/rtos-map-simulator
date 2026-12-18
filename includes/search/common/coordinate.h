@@ -9,7 +9,7 @@
 #define COORDINATE_H
 
 #include <stdio.h>
-#include "../search_namespace.h"
+#include "search_namespace.h"
 
 // TODO: 下沉至base组件或复用struct LatLng替换Coordinate类
 NAMESPACE_BAIDU_SEARCH_BEGIN

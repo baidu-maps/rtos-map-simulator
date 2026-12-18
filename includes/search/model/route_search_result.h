@@ -69,6 +69,37 @@ public:
 };
 
 /**
+ * @class MotorcycleSearchResult
+ * @brief 摩托车路线规划结果类
+ */
+class MotorcycleSearchResult
+{
+public:
+    /**
+     * @brief 构造函数
+     */
+    MotorcycleSearchResult();
+    /**
+     * @brief 析构函数
+     */
+    ~MotorcycleSearchResult();
+    /**
+     * @brief 返回起点或终点的地址信息结果
+     */
+    std::shared_ptr<SuggestAddrInfo> suggestAddrResult;
+
+    /**
+     * @brief 限行结果提示信息，无限行路线时为空
+     */
+    std::string restriction;
+
+    /**
+     * @brief 摩托车路线结果,成员类型为MotorcycleRouteLine
+     */
+    std::vector<std::shared_ptr<MotorcycleRouteLine>> routes;
+};
+
+/**
  * @class TransitSearchResult
  * @brief 公交路线规划结果类
  */

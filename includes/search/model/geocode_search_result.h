@@ -49,6 +49,12 @@ public:
      * @details 包含：UNKNOWN、国家、省、商圈、生活服务等等
      */
     std::string level;
+
+    /**
+     * @brief 语义理解度
+     * @details 值范围0-100，数值越大，服务对输入地址文本的语义理解越完整。地址描述不完整或有歧义时该值偏低，官方推荐以此字段作为解析质量的判断依据
+     */
+    int comprehension;
 };
 
 /**

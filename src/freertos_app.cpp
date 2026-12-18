@@ -10,6 +10,8 @@
 #include "offline_runtime.h"
 #include "route_tile_runtime.h"
 #include "poi_search_runtime.h"
+#include "geocode_search_runtime.h"
+#include "route_navi_demo.h"
 #include "route_search_runtime.h"
 #include "demo/multi_map_page.h"
 
@@ -34,6 +36,7 @@ ReverseGeocodeRuntime g_reverse_geocode;
 RouteTileRuntime g_route;
 RouteSearchRuntime g_route_search;
 PoiSearchRuntime g_poi_search;
+GeoCodeSearchRuntime g_geocode_search;
 MecpRuntime g_mecp;
 void* g_canvas_context = nullptr;
 std::atomic<bool> g_accept_render_events{false};
@@ -211,16 +214,16 @@ bool OnMapTouchUp(float x, float y) {
     return g_map.OnTouchUp(x, y);
 }
 
-bool OnMapRotationStart(float rotateDegree, bool direction) {
-    return g_map.OnRotationStart(rotateDegree, direction);
+bool OnMapRotationStart(float rotateAngle, bool direction) {
+    return g_map.OnRotationStart(rotateAngle, direction);
 }
 
-bool OnMapRotation(float rotateDegree, bool direction) {
-    return g_map.OnRotation(rotateDegree, direction);
+bool OnMapRotation(float rotateAngle, bool direction) {
+    return g_map.OnRotation(rotateAngle, direction);
 }
 
-bool OnMapRotationEnd(float rotateDegree, bool direction) {
-    return g_map.OnRotationEnd(rotateDegree, direction);
+bool OnMapRotationEnd(float rotateAngle, bool direction) {
+    return g_map.OnRotationEnd(rotateAngle, direction);
 }
 
 bool IsMapReady() {
@@ -232,6 +235,7 @@ std::string GetMapStatus() {
 }
 
 bool RunMapDemoById(int demo_id) {
+    StopRouteNaviDemo();    // 切换 demo 会重建地图：先移除红绿灯图层、作废回放
     if (demo_id != static_cast<int>(MapRuntime::DemoId::WALKING_ROUTE_NAVI)) {
         StopWalkingRouteNavi();
     }
@@ -242,21 +246,12 @@ bool RunMapDemoById(int demo_id) {
     if (demo_id == static_cast<int>(MapRuntime::DemoId::DEFAULT_MAP)) {
         return g_map.RunDemo(MapRuntime::DemoId::DEFAULT_MAP);
     }
-    if (demo_id == static_cast<int>(MapRuntime::DemoId::GEOJSON_PATH_OVERVIEW)) {
-        return g_map.RunDemo(MapRuntime::DemoId::GEOJSON_PATH_OVERVIEW);
-    }
     if (demo_id == static_cast<int>(MapRuntime::DemoId::DRAW_MARKER)) {
         return g_map.RunDemo(MapRuntime::DemoId::DRAW_MARKER);
     }
     if (demo_id == static_cast<int>(MapRuntime::DemoId::ROUTE_TILE_DOWNLOAD)) {
         g_route.EnterDemo();
         return g_map.RunDemo(MapRuntime::DemoId::ROUTE_TILE_DOWNLOAD);
-    }
-    if (demo_id == static_cast<int>(MapRuntime::DemoId::WALKING_ROUTE_PLAN)) {
-        return g_map.RunDemo(MapRuntime::DemoId::WALKING_ROUTE_PLAN);
-    }
-    if (demo_id == static_cast<int>(MapRuntime::DemoId::WALKING_ROUTE_NAVI_PREVIEW)) {
-        return g_map.RunDemo(MapRuntime::DemoId::WALKING_ROUTE_NAVI_PREVIEW);
     }
     if (demo_id == static_cast<int>(MapRuntime::DemoId::WALKING_ROUTE_NAVI)) {
         return g_map.RunDemo(MapRuntime::DemoId::WALKING_ROUTE_NAVI);
@@ -271,6 +266,10 @@ bool RunMapDemoById(int demo_id) {
     }
     if (demo_id == static_cast<int>(MapRuntime::DemoId::POI_SEARCH)) {
         g_poi_search.EnterDemo();
+        return true;
+    }
+    if (demo_id == static_cast<int>(MapRuntime::DemoId::GEOCODE_SEARCH)) {
+        g_geocode_search.EnterDemo();
         return true;
     }
     if (demo_id == static_cast<int>(MapRuntime::DemoId::REVERSE_GEOCODE)) {
@@ -361,6 +360,10 @@ void MapSetStyle(int theme_id) {
 
 void MapSetStylePath(const std::string& style_path) {
     g_map.SetMapStylePath(style_path);
+}
+
+void MapShowScaleControl(bool isShow) {
+    g_map.ShowScaleControl(isShow);
 }
 
 /**
@@ -467,6 +470,18 @@ void RunRouteSearchTransit() {
     g_route_search.RunRouteTransitSearch();
 }
 
+void RunRouteSearchMotorcycle() {
+    auto snap = g_route_search.Snapshot();
+    if (snap.moto_route_from.empty()) {
+        double lng = 0.0, lat = 0.0;
+        g_map.GetCenterPoint(lng, lat);
+        char buf[64];
+        std::snprintf(buf, sizeof(buf), "%.6f,%.6f", lat, lng);
+        g_route_search.SetMotoRouteFrom(buf);
+    }
+    g_route_search.RunRouteMotorcycleSearch();
+}
+
 void SetRouteSearchFrom(const char* s) {
     if (s) g_route_search.SetRouteFrom(s);
 }
@@ -493,6 +508,18 @@ void SetRouteSearchTransitFrom(const char* s) {
 
 void SetRouteSearchTransitTo(const char* s) {
     if (s) g_route_search.SetTransitRouteTo(s);
+}
+
+void SetRouteSearchMotoFrom(const char* s) {
+    if (s) g_route_search.SetMotoRouteFrom(s);
+}
+
+void SetRouteSearchMotoTo(const char* s) {
+    if (s) g_route_search.SetMotoRouteTo(s);
+}
+
+void SetRouteSearchDashed(bool dashed) {
+    g_route_search.SetRouteDashed(dashed);
 }
 
 PoiSearchRuntimeSnapshot GetPoiSearchSnapshot() {
@@ -527,16 +554,32 @@ void SelectPoiSearchResult(int index) {
     g_poi_search.SelectResult(index);
 }
 
+GeoCodeSearchRuntimeSnapshot GetGeocodeSearchSnapshot() {
+    return g_geocode_search.Snapshot();
+}
+
+void RunGeocodeSearch() {
+    g_geocode_search.RunGeoCodeSearch();
+}
+
+void SetGeocodeSearchKeyword(const char* s) {
+    if (s) g_geocode_search.SetKeyword(s);
+}
+
+void SetGeocodeSearchCity(const char* s) {
+    if (s) g_geocode_search.SetCity(s);
+}
+
+void SelectGeocodeSearchResult(int index) {
+    g_geocode_search.SelectResult(index);
+}
+
 bool MapEnsureReinitialized() {
     return g_map.EnsureMapReinitialized();
 }
 
 bool MapEnsureDemoOverlayLayerAndPolyline() {
     return g_map.EnsureDemoOverlayLayerAndPolyline();
-}
-
-bool MapApplyGeoJsonRouteFromFile(const std::string& geojson_abs_path) {
-    return g_map.ApplyGeoJsonRouteFromFile(geojson_abs_path);
 }
 
 #if ENABLE_MAPSDK

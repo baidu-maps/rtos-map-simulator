@@ -11,7 +11,7 @@
 #include <string>
 
 #include "search_namespace.h"
-#include "common/coordinate.h"
+#include "coordinate.h"
 
 NAMESPACE_BAIDU_SEARCH_BEGIN
 
@@ -58,8 +58,8 @@ public:
     int run_dis = 5;
     /** @brief 段索引，默认 0 */
     int run_index = 0;
-    /** @brief 返回格式，默认 "json" */
-    std::string rp_format = "json";
+    /** @brief 返回格式，默认 "pb" */
+    std::string rp_format = "pb";
     /** @brief 路径类型，默认 1 */
     int spath_type = 1;
     /** @brief 资源 ID，默认 "02" */

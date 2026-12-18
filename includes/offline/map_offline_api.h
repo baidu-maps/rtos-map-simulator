@@ -48,17 +48,9 @@ public:
                             std::vector<OfflineCityInfo>& cityRecords);
 
     /**
-     * @brief 基于当前位置查询离线城市信息（异步）
-     * @param callback 回调；success=true 时 cityInfo 为命中城市，false 时为未命中或定位失败
-     *
-     * 查询策略与 GetOfflineCityInfo 一致：优先匹配已下载记录，未命中时再匹配可下载记录。
-     */
-    void GetOfflineCityInfoByCurrentLocation(const MapOfflineCurrentLocationCityInfoCallback& callback);
-
-    /**
      * @brief 按城市名开始下载离线数据（须先出现在可下载城市列表中；名称与 SDK 内置城市映射一致，如「北京」）
      * @param cityName 服务端约定的城市展示名（如 "北京"），须与 SDK 内置城市名与 cityID 映射表一致
-     * @return 0 成功；5 表示不在可下载列表；1 表示未知城市名（未在 SDK 映射表）；其它见 MapOfflineClientStartCode
+     * @return int，与 MapOfflineStartDownloadCode 一致：0 已提交异步下载；非 0 见 map_offline_types.h
      */
     int StartDownloadByCityName(const std::string& cityName);
 
@@ -74,7 +66,8 @@ public:
     //  * @param cityName 城市名
     //  * @return 0 成功；非 0 为错误码（预留）
     //  */
-    // int CancelDownloadByCityName(const std::string& cityName);
+    // 暂时只支持华为平台调用
+    int CancelDownloadByCityName(const std::string& cityName);
 
     /**
      * @brief 请求离线包版本号（异步）
@@ -93,6 +86,13 @@ public:
      * @brief 删除指定城市离线数据
      */
     int DeleteDownloadedCityPackageFile(const std::string& cityName);
+
+    /**
+     * @brief 判断范围是否完全落在已下载完成的离线城市数据范围内（支持跨多个城市拼接覆盖）
+     * @param bound 经纬度四至
+     * @return true 完全覆盖；false 未完全覆盖或无已下载城市
+     */
+    bool HasOfflineDataInBounds(const VRect& bound);
 
 private:
     MapOfflineApi() = default;

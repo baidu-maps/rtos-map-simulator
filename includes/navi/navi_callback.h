@@ -76,5 +76,14 @@ namespace baidu::rtos_map::navi
      */
     using NaviLocationInfoCallback = std::function<void(NaviType naviType, double locDistance, float locSpeed)>;
 
+    /**
+     * @brief 巡航长连接状态回调
+     * @param state   当前状态
+     * @param code    原因；OK 表示正常变化
+     * @param message 鉴权成功 / 失败时为服务端文案；断线时为错误码或关闭码的文字描述
+     */
+    using CruiseStateCallback = std::function<void(CruiseState state, CruiseErrorCode code,
+                                                   const std::string& message)>;
+
 }
 #endif /* NAVI_CALLBACK_H */

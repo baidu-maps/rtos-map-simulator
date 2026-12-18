@@ -96,6 +96,60 @@ public:
 };
 
 /**
+ * @class MotorcycleSearchOption
+ * @brief 摩托车查询基础信息类
+ */
+class MotorcycleSearchOption : public RouteSearchOption
+{
+public:
+    /**
+     * @brief 构造函数
+     */
+    MotorcycleSearchOption();
+    /**
+     * @brief 析构函数
+     */
+    ~MotorcycleSearchOption();
+
+    /**
+     * @brief 途经点（仅坐标生效），最多 18 个
+     */
+    std::vector<PlanNode> wayPointsArray;
+
+    /**
+     * @brief 算路策略，默认 0
+     * 0：默认，3：不走高速，4：高速优先，5：躲避拥堵，6：少收费，7：躲避拥堵&高速优先，
+     * 8：躲避拥堵&不走高速，9：躲避拥堵&少收费，10：躲避拥堵&不走高速&少收费，11：不走高速&少收费
+     */
+    int tactics = 0;
+
+    /**
+     * @brief 车牌号，如"京A00022"，用于规避车牌限行路段；为空则不规避
+     */
+    std::string plateNumber;
+
+    /**
+     * @brief 摩托车排量 单位：cc，取值 [0,10000]；小于 0 表示不设置
+     */
+    int displacement = -1;
+
+    /**
+     * @brief 起点车头方向（与正北方向顺时针夹角），取值 [0,359]；小于 0 表示不设置
+     */
+    int gpsDirection = -1;
+
+    /**
+     * @brief 起点定位精度，取值 [0,2000]，配合 gpsDirection 使用；小于 0 表示不设置
+     */
+    float radius = -1.0f;
+
+    /**
+     * @brief 起点行驶速度 单位：米/秒，配合 gpsDirection 使用（大于 1.5 时采用车头方向）；小于 0 表示不设置
+     */
+    float speed = -1.0f;
+};
+
+/**
  * @class TransitSearchOption
  * @brief 公交查询基础信息类
  */

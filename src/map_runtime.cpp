@@ -2,18 +2,18 @@
 #include "app_config.h"
 
 #if ENABLE_MAPSDK
-#include "auth_license_api.h"
-#include "base_api.h"
+#include "auth/auth_license_api.h"
+#include "base/base_api.h"
 #include "route_tile_runtime.h"
 #include "v_config.h"
 #include "freertos_app.h"
 #include "search/common/search_error_code.h"
 #include "search/search_api.h"
-#include "navi_api.h"
+#include "navi/navi_api.h"
 #include "MapCanvasImpl.h"
-#include "map/view_touch_define.h"
-#include "map/view_rotation_define.h"
-#include "map/v_image.h"
+#include "view/view_touch_define.h"
+#include "view/view_rotation_define.h"
+#include "base/v_image.h"
 #include "utils.h"
 #include "image_provider_impl.h"
 #include <memory>
@@ -80,10 +80,10 @@ baidu::rtos_map::view::TouchEvent MakeSingleTouchEvent(
 }
 
 RotateEvent MakeRotateEvent(
-    RotateEvent::Type type, float rotateDegree, bool direction) {
+    RotateEvent::Type type, float rotateAngle, bool direction) {
     RotateEvent event{};
     event.type = type;
-    event.rotateDegree = rotateDegree;
+    event.rotateAngle = rotateAngle;
     event.direction = direction;
     event.velocity = 0.0f;
     event.duration = 0.0f;
@@ -160,6 +160,8 @@ bool MapRuntime::Init(int width, int height) {
                     PostMapRenderEvent();
                 });
                 MapViewApi::InitMap(mapHandle_);
+                MapViewApi::setScaleControlPosition(
+                    mapHandle_, VDPOINT{16.0, static_cast<double>(height) - 28.0});
                 PostMapRenderEvent();
                 ready_ = true;
                 SetStatus("mapsdk initialized after license+auth");
@@ -253,43 +255,43 @@ bool MapRuntime::OnTouchUp(float x, float y) {
 #endif
 }
 
-bool MapRuntime::OnRotationStart(float rotateDegree, bool direction) {
+bool MapRuntime::OnRotationStart(float rotateAngle, bool direction) {
 #if ENABLE_MAPSDK
     if (!ready_) {
         return false;
     }
-    auto event = MakeRotateEvent(RotateEvent::Type::ROTATE_START, rotateDegree, direction);
+    auto event = MakeRotateEvent(RotateEvent::Type::ROTATE_START, rotateAngle, direction);
     return baidu::rtos_map::view::MapViewApi::OnRotationStart(mapHandle_, event);
 #else
-    (void)rotateDegree;
+    (void)rotateAngle;
     (void)direction;
     return false;
 #endif
 }
 
-bool MapRuntime::OnRotation(float rotateDegree, bool direction) {
+bool MapRuntime::OnRotation(float rotateAngle, bool direction) {
 #if ENABLE_MAPSDK
     if (!ready_) {
         return false;
     }
-    auto event = MakeRotateEvent(RotateEvent::Type::ROTATE_MOVE, rotateDegree, direction);
+    auto event = MakeRotateEvent(RotateEvent::Type::ROTATE_MOVE, rotateAngle, direction);
     return baidu::rtos_map::view::MapViewApi::OnRotation(mapHandle_, event);
 #else
-    (void)rotateDegree;
+    (void)rotateAngle;
     (void)direction;
     return false;
 #endif
 }
 
-bool MapRuntime::OnRotationEnd(float rotateDegree, bool direction) {
+bool MapRuntime::OnRotationEnd(float rotateAngle, bool direction) {
 #if ENABLE_MAPSDK
     if (!ready_) {
         return false;
     }
-    auto event = MakeRotateEvent(RotateEvent::Type::ROTATE_END, rotateDegree, direction);
+    auto event = MakeRotateEvent(RotateEvent::Type::ROTATE_END, rotateAngle, direction);
     return baidu::rtos_map::view::MapViewApi::OnRotationEnd(mapHandle_, event);
 #else
-    (void)rotateDegree;
+    (void)rotateAngle;
     (void)direction;
     return false;
 #endif
@@ -319,15 +321,6 @@ bool MapRuntime::RunDemo(MapRuntime::DemoId demo_id) {
     if (demo_id == DemoId::DEFAULT_MAP) {
         return RunDemoDefaultMap();
     }
-    if (demo_id == DemoId::GEOJSON_PATH_OVERVIEW) {
-        return RunDemoGeoJsonPathOverview();
-    }
-    if (demo_id == DemoId::WALKING_ROUTE_PLAN) {
-        return RunDemoWalkingRoutePlan();
-    }
-    if (demo_id == DemoId::WALKING_ROUTE_NAVI_PREVIEW) {
-        return RunDemoWalkingRouteNaviPreview();
-    }
     if (demo_id == DemoId::WALKING_ROUTE_NAVI) {
         return RunDemoWalkingRouteNavi();
     }
@@ -340,6 +333,10 @@ bool MapRuntime::RunDemo(MapRuntime::DemoId demo_id) {
     }
     if (demo_id == DemoId::POI_SEARCH) {
         SetStatus("demo ok: poi search");
+        return true;
+    }
+    if (demo_id == DemoId::GEOCODE_SEARCH) {
+        SetStatus("demo ok: geocode search");
         return true;
     }
     SetStatus("demo rejected: unknown demo id");
@@ -380,27 +377,6 @@ bool MapRuntime::EnsureDemoOverlayLayerAndPolyline() {
     return demo_polyline_overlay_id_ >= 0;
 }
 
-bool MapRuntime::ApplyGeoJsonRouteFromFile(const std::string& geojson_abs_path) {
-    if (!ready_) {
-        return false;
-    }
-    if (!EnsureDemoOverlayLayerAndPolyline()) {
-        return false;
-    }
-    using namespace baidu::rtos_map::view;
-    MapViewApi::setPolylinePointsURI(mapHandle_, demo_polyline_overlay_id_, geojson_abs_path);
-    MapViewApi::setPolylineLineWidth(mapHandle_, demo_polyline_overlay_id_, 12);
-    MapViewApi::setPolylineFillColor(mapHandle_, demo_polyline_overlay_id_, baidu::rtos_map::VColor::fromHex("#09cfed"));
-    MapViewApi::addOverlay(mapHandle_, demo_layer_id_, demo_polyline_overlay_id_);
-    MapViewApi::showOverlay(mapHandle_, demo_polyline_overlay_id_);
-    MapViewApi::updateLayer(mapHandle_, demo_layer_id_);
-    MapViewApi::setRotationAngle(mapHandle_, 0.0);
-    auto bounds = MapViewApi::getOverlayBounds(mapHandle_, demo_polyline_overlay_id_);
-    MapViewApi::setViewBound(mapHandle_, bounds);
-    MapViewApi::RequestRender(mapHandle_);
-    return true;
-}
-
 bool MapRuntime::RunDemoDefaultMap() {
     if (!EnsureMapReinitialized()) {
         SetStatus("demo failed: map reinit failed");
@@ -411,127 +387,6 @@ bool MapRuntime::RunDemoDefaultMap() {
     const baidu::rtos_map::VDPOINT center{109.002923,34.148465};
     MapViewApi::setCenterPoint(mapHandle_, center);
     MapViewApi::RequestRender(mapHandle_);
-    return true;
-}
-
-bool MapRuntime::RunDemoGeoJsonPathOverview() {
-    if (!EnsureMapReinitialized()) {
-        SetStatus("demo failed: map reinit failed");
-        return false;
-    }
-    const std::string cache_base = baidu::rtos_map::base::app::getAppCachePath();
-    if (cache_base.empty()) {
-        SetStatus("demo failed: empty app cache path");
-        return false;
-    }
-    // const std::string kGeoJsonPath = cache_base + "/" + std::string(MAP_ROUTES_GEOJSON_1);
-    const std::string kGeoJsonPath = cache_base + "/" + "routes_1.geojson";
-    if (!ApplyGeoJsonRouteFromFile(kGeoJsonPath)) {
-        SetStatus("demo failed: apply geojson");
-        return false;
-    }
-    SetStatus("demo ok: geojson path overview");
-    return true;
-}
-
-bool MapRuntime::RunDemoWalkingRoutePlan() {
-    if (!EnsureMapReinitialized()) {
-        SetStatus("demo failed: map reinit failed");
-        return false;
-    }
-    if (!EnsureDemoOverlayLayerAndPolyline()) {
-        SetStatus("demo failed: createLayer/CreatePolyline failed");
-        return false;
-    }
-    const std::string cache_base = baidu::rtos_map::base::app::getAppCachePath();
-    if (cache_base.empty()) {
-        SetStatus("demo failed: empty app cache path");
-        return false;
-    }
-    const std::string geo_full = cache_base + "/" + std::string(MAP_ROUTES_GEOJSON_1);
-
-    baidu_search::WalkingSearchOption option;
-    // Coordinate 构造为 (纬度, 经度)。以下为西安附近示例点（勿把经纬顺序写反）。
-    option.from.pt = baidu_search::Coordinate(34.144193, 108.995539);
-    option.to.pt = baidu_search::Coordinate(34.376023, 108.939273);
-
-    SetStatus("walking route: requesting...");
-
-    baidu_search::SearchApi::GetInstance().RouteSimpleWalkingSearch(
-        option,
-        [this, geo_full](void*, baidu_search::WalkingSearchResult*, baidu_search::SEARCH_ERROR_CODE errorCode,
-                         const std::string&) {
-            const int ec = static_cast<int>(errorCode);
-            EnqueueMainThreadMapWork([this, ec, geo_full]() {
-                if (!ready_.load()) {
-                    return;
-                }
-                if (ec != static_cast<int>(baidu_search::SEARCH_ERROR_CODE::NO_ERROR)) {
-                    SetStatus("walking route failed: error " + std::to_string(ec));
-                    (void)PostMapRenderEvent();
-                    return;
-                }
-                if (!ApplyGeoJsonRouteFromFile(geo_full)) {
-                    SetStatus("walking route: display geojson failed");
-                    (void)PostMapRenderEvent();
-                    return;
-                }
-                SetStatus("demo ok: walking route (RouteSimpleWalkingSearch)");
-            });
-        });
-    return true;
-}
-
-bool MapRuntime::RunDemoWalkingRouteNaviPreview() {
-    if (!EnsureMapReinitialized()) {
-        SetStatus("demo failed: map reinit failed");
-        return false;
-    }
-    const std::string cache_base = baidu::rtos_map::base::app::getAppCachePath();
-    if (cache_base.empty()) {
-        SetStatus("demo failed: empty app cache path");
-        return false;
-    }
-
-    baidu_search::WalkingSearchOption option;
-    option.from.pt = baidu_search::Coordinate(34.144193, 108.995539);
-    option.to.pt = baidu_search::Coordinate(34.376023, 108.939273);
-
-    SetStatus("walking route (navi preview): requesting...");
-
-    baidu_search::SearchApi::GetInstance().RouteSimpleWalkingSearch(
-        option,
-        [this](void*, baidu_search::WalkingSearchResult*, baidu_search::SEARCH_ERROR_CODE errorCode,
-               const std::string&) {
-            const int ec = static_cast<int>(errorCode);
-            EnqueueMainThreadMapWork([this, ec]() {
-                if (!ready_.load()) {
-                    return;
-                }
-                if (ec != static_cast<int>(baidu_search::SEARCH_ERROR_CODE::NO_ERROR)) {
-                    SetStatus("walking route (navi preview) failed: error " + std::to_string(ec));
-                    (void)PostMapRenderEvent();
-                    return;
-                }
-                const bool navi_ok = baidu::rtos_map::navi::NaviApi::GetInstance()->Init(
-                    std::string(MAP_ROUTES_DATA_1),
-                    [this](bool init_success) {
-                        if (!ready_.load()) {
-                            return;
-                        }
-                        if (!init_success) {
-                            SetStatus("walking route (navi preview): NaviApi::Init failed");
-                        } else {
-                            SetStatus("demo ok: walking route navi preview (routes_1.data, no StartNavi)");
-                        }
-                        (void)PostMapRenderEvent();
-                    }, mapHandle_);
-                if (!navi_ok) {
-                    SetStatus("walking route (navi preview): NaviApi::Init rejected (license?)");
-                    (void)PostMapRenderEvent();
-                }
-            });
-        });
     return true;
 }
 
@@ -570,8 +425,14 @@ bool MapRuntime::RunDemoWalkingRouteNavi() {
                     return;
                 }
                 if (!init_success) {
-                    SetStatus("walking route navi: NaviApi::Init failed");
+                    SetStatus("步行路书导航: NaviApi::Init failed");
                 } else {
+                    EnqueueMainThreadMapWork([this, navi, handle]() {
+                        if (!ready_.load()) return;
+                        baidu::rtos_map::navi::NaviOverlayHandles navi_overlays;
+                        navi->InitNaviView(handle, navi_overlays);
+                        (void)PostMapRenderEvent();
+                    });
                     navi->RegisterGuideInfoCallback([this, task_id](baidu::rtos_map::navi::NaviType naviType, const std::string& guideInfo) {
                         fprintf(stderr, "[Navi] 诱导信息 type=%d info=%s\n", static_cast<int>(naviType), guideInfo.c_str());
                         EnqueueMainThreadMapWork([this, guideInfo, task_id]() {
@@ -623,7 +484,7 @@ bool MapRuntime::RunDemoWalkingRouteNavi() {
                     });
 
                     walking_route_navi_ready_to_start_.store(true);
-                    SetStatus("walking route navi: ready, click Start to begin");
+                    SetStatus("步行路书导航: ready, click Start to begin");
 
                     std::thread([this, task_id, navi, route_files]() {
                         if (task_id != active_demo_task_id_.load()) return;
@@ -701,9 +562,9 @@ bool MapRuntime::RunDemoWalkingRouteNavi() {
                     }).detach();
                 }
                 (void)PostMapRenderEvent();
-            }, handle);
+            });
         if (!navi_ok) {
-            SetStatus("walking route navi: NaviApi::Init rejected (license?)");
+            SetStatus("步行路书导航: NaviApi::Init rejected (license?)");
             (void)PostMapRenderEvent();
         }
     };
@@ -725,7 +586,7 @@ bool MapRuntime::RunDemoWalkingRouteNavi() {
             return;
         }
         if (search_state->route_ec != static_cast<int>(baidu_search::SEARCH_ERROR_CODE::NO_ERROR)) {
-            SetStatus("walking route navi failed: route error " + std::to_string(search_state->route_ec));
+            SetStatus("步行路书导航 failed: route error " + std::to_string(search_state->route_ec));
             (void)PostMapRenderEvent();
             return;
         }
@@ -735,12 +596,12 @@ bool MapRuntime::RunDemoWalkingRouteNavi() {
             return;
         }
         search_state->navi_started = true;
-        SetStatus("walking route navi: initializing navi...");
+        SetStatus("步行路书导航: initializing navi...");
         (void)PostMapRenderEvent();
         start_navi();
     };
 
-    SetStatus("walking route navi: requesting route and walk plan...");
+    SetStatus("步行路书导航: requesting route and walk plan...");
     (void)PostMapRenderEvent();
 
     baidu_search::SearchApi::GetInstance().RouteSimpleWalkingSearch(
@@ -799,7 +660,7 @@ bool MapRuntime::RunDemoDrawMarker() {
     const baidu::rtos_map::VDPOINT center{116.404780, 39.926020};
     MapViewApi::setCenterPoint(mapHandle_, center);
     MapViewApi::setMarkerPosition(mapHandle_, demo_marker_overlay_id_, center);
-    MapViewApi::setMarkerIcon(mapHandle_, demo_marker_overlay_id_, baidu::rtos_map::base::app::getResPath() + "mapres/location.png");
+    MapViewApi::setMarkerIcon(mapHandle_, demo_marker_overlay_id_, baidu::rtos_map::base::BaseApi::GetInstance()->GetAppCachePath() + "/mapres/location.png");
     MapViewApi::setMarkerSize(mapHandle_, demo_marker_overlay_id_, VSize(60, 76));
     MapViewApi::setMarkerAngle(mapHandle_, demo_marker_overlay_id_, 45.0 * M_PI / 180);
     MapViewApi::setMarkerOffset(mapHandle_, demo_marker_overlay_id_, VSize(0, 0));
@@ -822,17 +683,10 @@ bool MapRuntime::RunDemoRouteTileDownload() {
 #endif
 
 #if !ENABLE_MAPSDK
-bool MapRuntime::RunDemoWalkingRoutePlan() {
-    return false;
-}
-
 bool MapRuntime::EnsureDemoOverlayLayerAndPolyline() {
     return false;
 }
 
-bool MapRuntime::ApplyGeoJsonRouteFromFile(const std::string&) {
-    return false;
-}
 #endif
 
 void MapRuntime::ZoomIn() {
@@ -952,6 +806,16 @@ void MapRuntime::SetMapStylePath(const std::string& style_path) {
 #endif
 }
 
+void MapRuntime::ShowScaleControl(bool isShow) {
+#if ENABLE_MAPSDK
+    if (!ready_) return;
+    baidu::rtos_map::view::MapViewApi::showScaleControl(mapHandle_, isShow);
+    baidu::rtos_map::view::MapViewApi::RequestRender(mapHandle_);
+#else
+    (void)isShow;
+#endif
+}
+
 void MapRuntime::Shutdown() {
     active_demo_task_id_.fetch_add(1);
 #if ENABLE_MAPSDK
@@ -987,7 +851,7 @@ std::string MapRuntime::LastStatus() const {
 void MapRuntime::ToggleWalkingRouteNaviPause() {
     const bool paused = !walking_route_navi_paused_.load();
     walking_route_navi_paused_.store(paused);
-    SetStatus(paused ? "walking route navi: paused" : "walking route navi: resumed");
+    SetStatus(paused ? "步行路书导航: paused" : "步行路书导航: resumed");
     (void)PostMapRenderEvent();
 }
 
@@ -1017,17 +881,17 @@ MapRuntime::WalkingRouteNaviState MapRuntime::GetWalkingRouteNaviState() const {
 void MapRuntime::StartWalkingRouteNavi() {
 #if ENABLE_MAPSDK
     if (!ready_.load()) {
-        status_ = "walking route navi: map not ready";
+        status_ = "步行路书导航: map not ready";
         (void)PostMapRenderEvent();
         return;
     }
     if (!walking_route_navi_ready_to_start_.load()) {
-        status_ = "walking route navi: not initialized";
+        status_ = "步行路书导航: not initialized";
         (void)PostMapRenderEvent();
         return;
     }
     if (walking_route_navi_started_.load()) {
-        status_ = "walking route navi: already started";
+        status_ = "步行路书导航: already started";
         (void)PostMapRenderEvent();
         return;
     }
@@ -1036,7 +900,7 @@ void MapRuntime::StartWalkingRouteNavi() {
     navi->setNaviViewMode(baidu::rtos_map::navi::NavViewMode::FOLLOW);
     navi->StartNavi();
     walking_route_navi_started_.store(true);
-    status_ = "demo ok: walking route navi";
+    status_ = "demo ok: 步行路书导航";
     (void)PostMapRenderEvent();
 #endif
 }
@@ -1054,17 +918,17 @@ double MapRuntime::GetNaviSimPointIntervalM() const {
 void MapRuntime::StartWalkingRouteNaviWithTrack() {
 #if ENABLE_MAPSDK
     if (!ready_.load()) {
-        status_ = "walking route navi: map not ready";
+        status_ = "步行路书导航: map not ready";
         (void)PostMapRenderEvent();
         return;
     }
     if (!walking_route_navi_ready_to_start_.load()) {
-        status_ = "walking route navi: not initialized";
+        status_ = "步行路书导航: not initialized";
         (void)PostMapRenderEvent();
         return;
     }
     if (walking_route_navi_started_.load()) {
-        status_ = "walking route navi: already started";
+        status_ = "步行路书导航: already started";
         (void)PostMapRenderEvent();
         return;
     }
@@ -1074,7 +938,7 @@ void MapRuntime::StartWalkingRouteNaviWithTrack() {
     navi->setNaviViewMode(baidu::rtos_map::navi::NavViewMode::FOLLOW);
     navi->StartNavi();
     walking_route_navi_started_.store(true);
-    status_ = "demo ok: walking route navi (recording track)";
+    status_ = "demo ok: 步行路书导航 (recording track)";
     (void)PostMapRenderEvent();
 #endif
 }

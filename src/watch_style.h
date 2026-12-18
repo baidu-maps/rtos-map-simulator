@@ -31,7 +31,11 @@ struct WatchStyle {
 
     // 是否需要绘制视口蒙版（圆形表盘绘制四角扇形，方形表盘绘制圆角矩形）
     bool needsViewportMask() const {
+#ifdef DISABLE_WATCH_VIEWPORT_MASK
+        return false;
+#else
         return true;
+#endif
     }
 
     std::string toString() const {

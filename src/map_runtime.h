@@ -6,7 +6,7 @@
 #include <string>
 
 #if ENABLE_MAPSDK
-#include "map_view_api.h"
+#include "view/map_view_api.h"
 #endif
 
 void MarkMapMainThread();
@@ -27,18 +27,17 @@ public:
 
     enum class DemoId {
         DEFAULT_MAP = 0,
-        GEOJSON_PATH_OVERVIEW = 1,
         DRAW_MARKER = 2,
         OFFLINE_DOWNLOAD = 3,
         ROUTE_TILE_DOWNLOAD = 4,
-        WALKING_ROUTE_PLAN = 5,
-        WALKING_ROUTE_NAVI_PREVIEW = 6,
+        // 路书导航：RouteWalkPlanSearch + guidebook_route.data，保留原 DemoId=7
         WALKING_ROUTE_NAVI = 7,
         ROUTE_SEARCH = 8,
         REVERSE_GEOCODE = 9,
         POI_SEARCH = 10,
         MULTI_MAP = 11,
         MECP_DEMO = 12,
+        GEOCODE_SEARCH = 13,
     };
 
     bool Init(int width, int height);
@@ -46,9 +45,9 @@ public:
     bool OnTouchDown(float x, float y);
     bool OnTouchMove(float x, float y);
     bool OnTouchUp(float x, float y);
-    bool OnRotationStart(float rotateDegree, bool direction);
-    bool OnRotation(float rotateDegree, bool direction);
-    bool OnRotationEnd(float rotateDegree, bool direction);
+    bool OnRotationStart(float rotateAngle, bool direction);
+    bool OnRotation(float rotateAngle, bool direction);
+    bool OnRotationEnd(float rotateAngle, bool direction);
     bool RunDemo(DemoId demo_id);
     void ZoomIn();
     void ZoomOut();
@@ -74,18 +73,16 @@ public:
 
     bool EnsureMapReinitialized();
     bool EnsureDemoOverlayLayerAndPolyline();
-    bool ApplyGeoJsonRouteFromFile(const std::string& geojson_abs_path);
     void SetMapStyle(int theme_id);
     void SetMapStylePath(const std::string& style_path);
+    void ShowScaleControl(bool isShow);
 #if ENABLE_MAPSDK
     baidu::rtos_map::view::MapViewHandle GetMapHandle() const { return mapHandle_; }
 #endif
 
 private:
     bool RunDemoDefaultMap();
-    bool RunDemoGeoJsonPathOverview();
-    bool RunDemoWalkingRoutePlan();
-    bool RunDemoWalkingRouteNaviPreview();
+    // 路书导航：RouteWalkPlanSearch + guidebook_route.data + 模拟行走
     bool RunDemoWalkingRouteNavi();
     bool RunDemoDrawMarker();
     bool RunDemoRouteTileDownload();

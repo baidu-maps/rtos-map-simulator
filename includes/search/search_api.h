@@ -82,6 +82,15 @@ using TransitSearchCallback = std::function<void(
     const std::string &json)>;
 
 /**
+ * @brief 摩托车路线搜索回调函数类型
+ */
+using MotorcycleSearchCallback = std::function<void(
+    void *search,
+    MotorcycleSearchResult *result,
+    SEARCH_ERROR_CODE errorCode,
+    const std::string &json)>;
+
+/**
  * @brief 步行路线规划 (qt=walkplan) 搜索回调函数类型
  */
 using WalkPlanSearchCallback = std::function<void(
@@ -254,6 +263,20 @@ public:
      * @param callback 搜索结果回调
      */
     void RouteSimpleTransitSearch(const TransitSearchOption& option, TransitSearchCallback callback);
+
+    /**
+     * @brief 摩托车路线搜索
+     * @param option 搜索选项
+     * @param callback 搜索结果回调
+     */
+    void RouteMotorcycleSearch(const MotorcycleSearchOption& option, MotorcycleSearchCallback callback);
+
+    /**
+     * @brief 摩托车路线简要搜索（生成预览所需的路线数据/geojson 文件）
+     * @param option 搜索选项
+     * @param callback 搜索结果回调
+     */
+    void RouteSimpleMotorcycleSearch(const MotorcycleSearchOption& option, MotorcycleSearchCallback callback);
 
     /**
      * @brief 路书 (qt=walkplan)

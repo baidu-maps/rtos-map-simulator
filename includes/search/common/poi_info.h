@@ -12,7 +12,7 @@
 #include <vector>
 
 #include "coordinate.h"
-#include "../search_namespace.h"
+#include "search_namespace.h"
 
 NAMESPACE_BAIDU_SEARCH_USE
 NAMESPACE_BAIDU_SEARCH_BEGIN

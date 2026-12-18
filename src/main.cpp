@@ -36,16 +36,17 @@ extern "C" void SetSimulatorLogFile(FILE* f);
 #endif
 #include "demo/default_map_page.h"
 #include "demo/draw_marker_page.h"
-#include "demo/geojson_path_overview_page.h"
 #include "demo/offline_download_page.h"
 #include "demo/reverse_geocode_page.h"
 #include "demo/route_tile_download_page.h"
 #include "demo/walking_route_plan_page.h"
 #include "demo/poi_search_page.h"
+#include "demo/geocode_search_page.h"
 #include "demo/route_search_page.h"
 #include "demo/multi_map_page.h"
 #include "demo/mecp_page.h"
 #include "map_runtime.h"
+#include "route_navi_demo.h"
 
 namespace baidu::rtos_map::view::canvas_detail { void SetMainThreadIdFromMainThread(); }
 
@@ -262,7 +263,7 @@ bool AppendClipboardText(std::string& target) {
     return true;
 }
 
-constexpr int kBottomPanelHeight = 236;
+constexpr int kBottomPanelHeight = 260;
 constexpr int kListVisibleCount = 4;
 constexpr int kRowHeight = 52;
 
@@ -470,13 +471,91 @@ void DrawSidePanel(SDL_Renderer* renderer, TTF_Font* title_font, TTF_Font* item_
     DrawText(renderer, item_font, ui.status_text, kPanelX + 18, button_rect.y + button_rect.h + 14, SDL_Color{40, 40, 40, 255});
 }
 
+// RouteSearch 路线导航演示按钮：和 WalkingRouteNavi 的按钮同一行
+SDL_Rect RouteNaviStartRect() { return SDL_Rect{18, kMapHeight + 92, 80, 34}; }
+SDL_Rect RouteNaviPauseRect() { return SDL_Rect{104, kMapHeight + 92, 90, 34}; }
+SDL_Rect RouteNaviViewRect() { return SDL_Rect{200, kMapHeight + 92, 140, 34}; }
+SDL_Rect RouteNaviCruiseRect() { return SDL_Rect{18, kMapHeight + 132, 186, 34}; }
+
+void DrawRouteNaviButton(SDL_Renderer* renderer, TTF_Font* font, const SDL_Rect& rect, const std::string& label,
+                         SDL_Color color, bool enabled) {
+    if (enabled) {
+        SDL_SetRenderDrawColor(renderer, color.r, color.g, color.b, 255);
+    } else {
+        SDL_SetRenderDrawColor(renderer, 170, 174, 180, 255);
+    }
+    SDL_RenderFillRect(renderer, &rect);
+    DrawText(renderer, font, label, rect.x + 10, rect.y + 8, SDL_Color{255, 255, 255, 255});
+}
+
+void DrawRouteNaviDemoButtons(SDL_Renderer* renderer, TTF_Font* font) {
+    const RouteNaviDemoState state = GetRouteNaviDemoState();
+    if (state.phase == RouteNaviPhase::IDLE) {
+        return;
+    }
+    const bool running = state.phase == RouteNaviPhase::RUNNING;
+    DrawRouteNaviButton(renderer, font, RouteNaviStartRect(), "Start", SDL_Color{38, 112, 255, 255},
+                        state.phase == RouteNaviPhase::READY);
+    DrawRouteNaviButton(renderer, font, RouteNaviPauseRect(), state.paused ? "Resume" : "Pause",
+                        state.paused ? SDL_Color{60, 140, 60, 255} : SDL_Color{200, 100, 40, 255}, running);
+    DrawRouteNaviButton(renderer, font, RouteNaviViewRect(), std::string("视图: ") + state.viewMode,
+                        SDL_Color{90, 90, 160, 255},
+                        running || state.phase == RouteNaviPhase::FINISHED || state.phase == RouteNaviPhase::CRUISE);
+    if (state.cruiseSupported) {
+        const bool cruiseOn = state.phase == RouteNaviPhase::CRUISE;
+        DrawRouteNaviButton(renderer, font, RouteNaviCruiseRect(), std::string("巡航: ") + state.cruiseState,
+                            cruiseOn ? SDL_Color{38, 112, 255, 255} : SDL_Color{120, 120, 120, 255}, true);
+    }
+}
+
+bool InRouteNaviRect(int x, int y, const SDL_Rect& r) {
+    return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+}
+
+// 处理 RouteSearch 路线导航演示按钮点击；点中按钮返回 true 并给出状态栏文字
+bool HandleRouteNaviDemoClick(int x, int y, std::string* status) {
+    const RouteNaviDemoState state = GetRouteNaviDemoState();
+    if (state.phase == RouteNaviPhase::IDLE) {
+        return false;
+    }
+    if (InRouteNaviRect(x, y, RouteNaviStartRect())) {
+        StartRouteNaviDemo();
+        *status = GetRouteNaviDemoState().phase == RouteNaviPhase::RUNNING ? "导航已开始" : "导航已开始过，请重新规划";
+        return true;
+    }
+    if (InRouteNaviRect(x, y, RouteNaviPauseRect())) {
+        ToggleRouteNaviDemoPause();
+        *status = GetRouteNaviDemoState().paused ? "导航已暂停" : "导航已继续";
+        return true;
+    }
+    if (InRouteNaviRect(x, y, RouteNaviViewRect())) {
+        CycleRouteNaviDemoViewMode();
+        *status = std::string("视图模式: ") + GetRouteNaviDemoState().viewMode;
+        return true;
+    }
+    if (state.cruiseSupported && InRouteNaviRect(x, y, RouteNaviCruiseRect())) {
+        bool was_cruising = GetRouteNaviDemoState().phase == RouteNaviPhase::CRUISE;
+        ToggleRouteCruiseDemo();
+        if (GetRouteNaviDemoState().phase == RouteNaviPhase::CRUISE) {
+            *status = "巡航已开始";
+        } else if (was_cruising) {
+            *status = "巡航已停止，请重新规划路线";
+        } else {
+            *status = "巡航启动失败（见日志 [Cruise] start=0），请重新规划路线";
+        }
+        return true;
+    }
+    return false;
+}
+
 void DrawBottomPanel(SDL_Renderer* renderer, TTF_Font* title_font, TTF_Font* item_font,
                      float zoom_level, double rotation_angle, const std::string& coord_text, bool coord_focused,
                      const std::string& zoom_input_text, bool zoom_focused,
                      const std::string& rotate_input_text, bool rotate_focused,
                      int map_style_selected, const std::string& style_path_text, bool style_path_focused,
                      int mouse_x, int mouse_y,
-                     const std::string& navi_interval_input_text, bool navi_interval_focused) {
+                     const std::string& navi_interval_input_text, bool navi_interval_focused,
+                     bool show_scale_control) {
     SDL_Rect panel_rect{0, kMapHeight, kWindowWidth + kSearchPanelWidth, kBottomPanelHeight};
     SDL_SetRenderDrawColor(renderer, 235, 238, 242, 255);
     SDL_RenderFillRect(renderer, &panel_rect);
@@ -534,6 +613,10 @@ void DrawBottomPanel(SDL_Renderer* renderer, TTF_Font* title_font, TTF_Font* ite
         DrawText(renderer, item_font, navi_interval_display, navi_interval_input_rect.x + 6,
                  navi_interval_input_rect.y + 6, SDL_Color{20, 20, 20, 255});
     } // navi 暂停按钮
+
+    if (GetActiveDemoId() == static_cast<int>(MapRuntime::DemoId::ROUTE_SEARCH)) {
+        DrawRouteNaviDemoButtons(renderer, item_font);
+    }
 
     SDL_SetRenderDrawColor(renderer, 200, 204, 210, 255);
     SDL_RenderDrawLine(renderer, half_w, kMapHeight + 4, half_w, kWindowHeight - 4);
@@ -738,6 +821,20 @@ void DrawBottomPanel(SDL_Renderer* renderer, TTF_Font* title_font, TTF_Font* ite
     SDL_SetRenderDrawColor(renderer, 52, 120, 246, 255);
     SDL_RenderFillRect(renderer, &style_path_apply_rect);
     DrawText(renderer, item_font, "应用", style_path_apply_rect.x + 10, style_path_apply_rect.y + 6, SDL_Color{255, 255, 255, 255});
+
+    // 比例尺勾选框
+    SDL_Rect scale_control_checkbox_rect{half_w + 120, kMapHeight + 224, 20, 20};
+    SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
+    SDL_RenderFillRect(renderer, &scale_control_checkbox_rect);
+    SDL_SetRenderDrawColor(renderer, 140, 144, 150, 255);
+    SDL_RenderDrawRect(renderer, &scale_control_checkbox_rect);
+    if (show_scale_control) {
+        SDL_Rect checkbox_fill{scale_control_checkbox_rect.x + 4, scale_control_checkbox_rect.y + 4, 12, 12};
+        SDL_SetRenderDrawColor(renderer, 38, 112, 255, 255);
+        SDL_RenderFillRect(renderer, &checkbox_fill);
+    }
+    DrawText(renderer, item_font, "显示比例尺", scale_control_checkbox_rect.x + scale_control_checkbox_rect.w + 8,
+             scale_control_checkbox_rect.y + 1, SDL_Color{40, 40, 40, 255});
 }
 
 bool ApplyNaviSimPointIntervalFromText(const std::string& text) {
@@ -760,17 +857,15 @@ bool IsConsoleLeftPanelDemo() {
 bool IsRightSearchPanelDemo() {
     const int active_demo_id = GetActiveDemoId();
     return active_demo_id == static_cast<int>(MapRuntime::DemoId::ROUTE_SEARCH) ||
-           active_demo_id == static_cast<int>(MapRuntime::DemoId::POI_SEARCH);
+           active_demo_id == static_cast<int>(MapRuntime::DemoId::POI_SEARCH) ||
+           active_demo_id == static_cast<int>(MapRuntime::DemoId::GEOCODE_SEARCH);
 }
 
 bool IsBottomPanelDemo() {
     const int active_demo_id = GetActiveDemoId();
     return active_demo_id == static_cast<int>(MapRuntime::DemoId::DEFAULT_MAP) ||
            active_demo_id == static_cast<int>(MapRuntime::DemoId::DRAW_MARKER) ||
-           active_demo_id == static_cast<int>(MapRuntime::DemoId::GEOJSON_PATH_OVERVIEW)||
            IsRightSearchPanelDemo() ||
-           active_demo_id == static_cast<int>(MapRuntime::DemoId::WALKING_ROUTE_PLAN) ||
-           active_demo_id == static_cast<int>(MapRuntime::DemoId::WALKING_ROUTE_NAVI_PREVIEW) ||
            active_demo_id == static_cast<int>(MapRuntime::DemoId::WALKING_ROUTE_NAVI);
 }
 
@@ -1125,19 +1220,17 @@ int main(int argc, char** argv) {
 #endif
 
     const std::vector<DemoItem> demos = {
-        {static_cast<int>(MapRuntime::DemoId::DEFAULT_MAP), "DefaultMap"},
-        {static_cast<int>(MapRuntime::DemoId::GEOJSON_PATH_OVERVIEW), "GeoJSONPathOverview"},
-        {static_cast<int>(MapRuntime::DemoId::WALKING_ROUTE_PLAN), "WalkingRoutePlan"},
-        {static_cast<int>(MapRuntime::DemoId::WALKING_ROUTE_NAVI_PREVIEW), "WalkingRouteNaviPreview"},
-        {static_cast<int>(MapRuntime::DemoId::WALKING_ROUTE_NAVI), "WalkingRouteNavi"},
-        {static_cast<int>(MapRuntime::DemoId::DRAW_MARKER), "DrawMarker"},
-        {static_cast<int>(MapRuntime::DemoId::OFFLINE_DOWNLOAD), "OfflineDownload"},
-        {static_cast<int>(MapRuntime::DemoId::ROUTE_TILE_DOWNLOAD), "RouteTileDownload"},
-        {static_cast<int>(MapRuntime::DemoId::ROUTE_SEARCH), "RouteSearch"},
-        {static_cast<int>(MapRuntime::DemoId::POI_SEARCH), "PoiSearch"},
-        {static_cast<int>(MapRuntime::DemoId::REVERSE_GEOCODE), "ReverseGeocode"},
-        {static_cast<int>(MapRuntime::DemoId::MULTI_MAP), "MultiMap"},
-        {static_cast<int>(MapRuntime::DemoId::MECP_DEMO), "MecpDemo"},
+        {static_cast<int>(MapRuntime::DemoId::DEFAULT_MAP), "默认地图"},
+        {static_cast<int>(MapRuntime::DemoId::WALKING_ROUTE_NAVI), "步行导航路书"},
+        {static_cast<int>(MapRuntime::DemoId::DRAW_MARKER), "绘制标注点"},
+        {static_cast<int>(MapRuntime::DemoId::OFFLINE_DOWNLOAD), "离线地图下载"},
+        {static_cast<int>(MapRuntime::DemoId::ROUTE_TILE_DOWNLOAD), "路线瓦片下载"},
+        {static_cast<int>(MapRuntime::DemoId::ROUTE_SEARCH), "路线检索"},
+        {static_cast<int>(MapRuntime::DemoId::POI_SEARCH), "POI检索"},
+        {static_cast<int>(MapRuntime::DemoId::GEOCODE_SEARCH), "地名地理编码搜索"},
+        {static_cast<int>(MapRuntime::DemoId::REVERSE_GEOCODE), "逆地理编码"},
+        {static_cast<int>(MapRuntime::DemoId::MULTI_MAP), "多实例地图"},
+        {static_cast<int>(MapRuntime::DemoId::MECP_DEMO), "智能场景识别"},
     };
     UiState ui;
     int offline_scroll_index = 0;
@@ -1162,6 +1255,7 @@ int main(int argc, char** argv) {
     bool rotate_text_input_active = false;
     std::string rotate_input_text;
     int map_style_selected = 0;
+    bool show_scale_control = false;
     bool style_path_input_active = false;
     std::string style_path_text;
     bool navi_interval_text_input_active = false;
@@ -1170,13 +1264,15 @@ int main(int argc, char** argv) {
     RouteSearchRuntimeSnapshot route_search_snapshot;
     PoiSearchPageUiState poi_search_ui_state;
     PoiSearchRuntimeSnapshot poi_search_snapshot;
+    GeocodeSearchPageUiState geocode_search_ui_state;
+    GeoCodeSearchRuntimeSnapshot geocode_search_snapshot;
     bool ui_dirty = true;
     bool ui_waiting_render = false;
     bool default_demo_bootstrapped = false;
     bool running = true;
     bool mouse_left_down = false;
     bool rotation_active = false;
-    float last_rotation_degrees = 0.0f;
+    float last_rotation_angle = 0.0f;
     bool last_rotation_clockwise = false;
     int mouse_x = 0;
     int mouse_y = 0;
@@ -1202,10 +1298,12 @@ int main(int argc, char** argv) {
     SDL_Rect style_path_input_rect{half_w_style + 120, kMapHeight + 188, 160, 28};
     SDL_Rect style_path_browse_rect{style_path_input_rect.x + style_path_input_rect.w + 8, kMapHeight + 188, 60, 28};
     SDL_Rect style_path_apply_rect{style_path_browse_rect.x + style_path_browse_rect.w + 8, kMapHeight + 188, 60, 28};
+    SDL_Rect scale_control_checkbox_rect{half_w_style + 120, kMapHeight + 224, 20, 20};
     SDL_Rect navi_pause_rect{18, kMapHeight + 92, 110, 34};
     SDL_Rect navi_start_rect{136, kMapHeight + 92, 110, 34};
     SDL_Rect navi_track_rect{254, kMapHeight + 92, 130, 34};
     SDL_Rect navi_interval_input_rect{96, kMapHeight + 128, 72, 28};
+    std::string route_navi_status;
     while (running) {
         SDL_Event event;
         bool has_rendered_frame = false;
@@ -1512,6 +1610,19 @@ int main(int argc, char** argv) {
                         RunRouteSearchTransit();
                         route_search_snapshot = GetRouteSearchSnapshot();
                         if (UpdateStatusText(ui, "公交路线规划已触发")) ui_dirty = true;
+                    } else if (action.type == RouteSearchPageAction::Type::RUN_MOTO_ROUTE) {
+                        RunRouteSearchMotorcycle();
+                        route_search_snapshot = GetRouteSearchSnapshot();
+                        if (UpdateStatusText(ui, "摩托路线规划已触发")) ui_dirty = true;
+                    } else if (action.type == RouteSearchPageAction::Type::SELECT_LINE_STYLE) {
+                        SDL_StopTextInput();
+                        SetRouteSearchDashed(action.dashed);
+                        route_search_snapshot = GetRouteSearchSnapshot();
+                        UpdateStatusText(ui, action.dashed ? "路线样式: 虚线" : "路线样式: 实线");
+                        ui_dirty = true;
+                    } else if (action.type == RouteSearchPageAction::Type::SELECT_MODE) {
+                        SDL_StopTextInput();
+                        ui_dirty = true;
                     } else {
                         SDL_StopTextInput();
                     }
@@ -1535,6 +1646,32 @@ int main(int argc, char** argv) {
                             (action.selected_index >= 0 &&
                              action.selected_index < static_cast<int>(poi_search_snapshot.results.size())
                                  ? poi_search_snapshot.results[static_cast<size_t>(action.selected_index)].name
+                                 : ""))) {
+                            ui_dirty = true;
+                        }
+                    } else {
+                        SDL_StopTextInput();
+                    }
+                }
+                if (event.button.x >= kSearchPanelX &&
+                    GetActiveDemoId() == static_cast<int>(MapRuntime::DemoId::GEOCODE_SEARCH)) {
+                    const auto action = HandleGeocodeSearchPageClick(event.button.x - kSearchPanelX, event.button.y,
+                                                                     kSearchPanelWidth, kMapHeight,
+                                                                     geocode_search_snapshot, geocode_search_ui_state);
+                    if (action.type == GeocodeSearchPageAction::Type::FOCUS_FIELD) {
+                        SDL_StartTextInput();
+                    } else if (action.type == GeocodeSearchPageAction::Type::RUN_SEARCH) {
+                        geocode_search_ui_state.list_scroll_index = 0;
+                        RunGeocodeSearch();
+                        geocode_search_snapshot = GetGeocodeSearchSnapshot();
+                        if (UpdateStatusText(ui, "地名搜索已触发")) ui_dirty = true;
+                    } else if (action.type == GeocodeSearchPageAction::Type::SELECT_RESULT) {
+                        SelectGeocodeSearchResult(action.selected_index);
+                        geocode_search_snapshot = GetGeocodeSearchSnapshot();
+                        if (UpdateStatusText(ui, "已定位到: " +
+                            (action.selected_index >= 0 &&
+                             action.selected_index < static_cast<int>(geocode_search_snapshot.results.size())
+                                 ? geocode_search_snapshot.results[static_cast<size_t>(action.selected_index)].name
                                  : ""))) {
                             ui_dirty = true;
                         }
@@ -1606,6 +1743,13 @@ int main(int argc, char** argv) {
                             SDL_StopTextInput();
                         }
                         if (ok && demos[ui.selected_index].id ==
+                                      static_cast<int>(MapRuntime::DemoId::GEOCODE_SEARCH)) {
+                            geocode_search_ui_state = GeocodeSearchPageUiState{};
+                            geocode_search_ui_state.list_scroll_index = 0;
+                            geocode_search_snapshot = GetGeocodeSearchSnapshot();
+                            SDL_StopTextInput();
+                        }
+                        if (ok && demos[ui.selected_index].id ==
                                       static_cast<int>(MapRuntime::DemoId::REVERSE_GEOCODE)) {
                             reverse_geocode_ui_state = ReverseGeocodeUiState{};
                             reverse_geocode_snapshot = GetReverseGeocodeSnapshot();
@@ -1632,6 +1776,10 @@ int main(int argc, char** argv) {
                             }
                         }
                     } 
+                } else if (GetActiveDemoId() == static_cast<int>(MapRuntime::DemoId::ROUTE_SEARCH) &&
+                           HandleRouteNaviDemoClick(event.button.x, event.button.y, &route_navi_status)) {
+                    UpdateStatusText(ui, route_navi_status);
+                    ui_dirty = true;
                 } else if (GetActiveDemoId() == static_cast<int>(MapRuntime::DemoId::WALKING_ROUTE_NAVI) &&
                                                PointInRect(event.button.x, event.button.y, navi_pause_rect)) {
                                 ToggleWalkingRouteNaviPause();
@@ -1757,6 +1905,11 @@ int main(int argc, char** argv) {
                     MapSetStyle(map_style_selected);
                     ui_dirty = true;
                 } else if (IsBottomPanelDemo() &&
+                           PointInRect(event.button.x, event.button.y, scale_control_checkbox_rect)) {
+                    show_scale_control = !show_scale_control;
+                    MapShowScaleControl(show_scale_control);
+                    ui_dirty = true;
+                } else if (IsBottomPanelDemo() &&
                            PointInRect(event.button.x, event.button.y, style_path_input_rect)) {
                     if (!style_path_text.empty()) {
                         CopyTextToClipboard(style_path_text);
@@ -1880,15 +2033,27 @@ int main(int argc, char** argv) {
                         poi_search_ui_state.list_scroll_index = next_scroll;
                         ui_dirty = true;
                     }
+                } else if (mouse_x >= kSearchPanelX && mouse_y < kMapHeight &&
+                           GetActiveDemoId() == static_cast<int>(MapRuntime::DemoId::GEOCODE_SEARCH)) {
+                    geocode_search_snapshot = GetGeocodeSearchSnapshot();
+                    int next_scroll = UpdateGeocodeSearchListScroll(
+                        mouse_x, mouse_y, event.wheel.y, geocode_search_ui_state.list_scroll_index,
+                        static_cast<int>(geocode_search_snapshot.results.size()),
+                        kSearchPanelX, kSearchPanelWidth, kMapHeight);
+                    if (next_scroll != geocode_search_ui_state.list_scroll_index) {
+                        geocode_search_ui_state.list_scroll_index = next_scroll;
+                        ui_dirty = true;
+                    }
                 }
                 else if (mouse_x < kMapWidth && mouse_y < kMapHeight && event.wheel.y != 0 && !rotation_active
                          && !IsConsoleLeftPanelDemo()) {
-                    constexpr float kDegreesPerTick = 40.0f;
-                    const float degrees = std::abs(event.wheel.y) * kDegreesPerTick;
+                    // 每格 40°，SDK 中正好缩放一级
+                    constexpr float kRadiansPerTick = static_cast<float>(40.0 * M_PI / 180.0);
+                    const float angle = std::abs(event.wheel.y) * kRadiansPerTick;
                     const bool clockwise = event.wheel.y > 0;
-                    (void)OnMapRotationStart(degrees, clockwise);
-                    (void)OnMapRotation(degrees, clockwise);
-                    (void)OnMapRotationEnd(degrees, clockwise);
+                    (void)OnMapRotationStart(angle, clockwise);
+                    (void)OnMapRotation(angle, clockwise);
+                    (void)OnMapRotationEnd(angle, clockwise);
                     ui_dirty = true;
                 }
             } else if (event.type == SDL_TEXTINPUT && style_path_input_active) {
@@ -1949,6 +2114,10 @@ int main(int argc, char** argv) {
                     SetRouteSearchTransitFrom((route_search_snapshot.transit_route_from + appended).c_str()); break;
                 case RouteSearchInputField::TRANSIT_ROUTE_TO:
                     SetRouteSearchTransitTo((route_search_snapshot.transit_route_to + appended).c_str()); break;
+                case RouteSearchInputField::MOTO_ROUTE_FROM:
+                    SetRouteSearchMotoFrom((route_search_snapshot.moto_route_from + appended).c_str()); break;
+                case RouteSearchInputField::MOTO_ROUTE_TO:
+                    SetRouteSearchMotoTo((route_search_snapshot.moto_route_to + appended).c_str()); break;
                 default: break;
                 }
                 route_search_snapshot = GetRouteSearchSnapshot();
@@ -1967,6 +2136,19 @@ int main(int argc, char** argv) {
                 default: break;
                 }
                 poi_search_snapshot = GetPoiSearchSnapshot();
+                ui_dirty = true;
+            } else if (event.type == SDL_TEXTINPUT &&
+                       GetActiveDemoId() == static_cast<int>(MapRuntime::DemoId::GEOCODE_SEARCH) &&
+                       geocode_search_ui_state.focused_field != GeocodeSearchInputField::NONE) {
+                const std::string appended = event.text.text;
+                switch (geocode_search_ui_state.focused_field) {
+                case GeocodeSearchInputField::KEYWORD:
+                    SetGeocodeSearchKeyword((geocode_search_snapshot.keyword + appended).c_str()); break;
+                case GeocodeSearchInputField::CITY:
+                    SetGeocodeSearchCity((geocode_search_snapshot.city + appended).c_str()); break;
+                default: break;
+                }
+                geocode_search_snapshot = GetGeocodeSearchSnapshot();
                 ui_dirty = true;
             } else if (event.type == SDL_KEYDOWN && style_path_input_active) {
                 if (event.key.keysym.sym == SDLK_BACKSPACE) {
@@ -2270,6 +2452,8 @@ int main(int argc, char** argv) {
                     case RouteSearchInputField::TRANSIT_CITY: return route_search_snapshot.transit_city;
                     case RouteSearchInputField::TRANSIT_ROUTE_FROM: return route_search_snapshot.transit_route_from;
                     case RouteSearchInputField::TRANSIT_ROUTE_TO: return route_search_snapshot.transit_route_to;
+                    case RouteSearchInputField::MOTO_ROUTE_FROM: return route_search_snapshot.moto_route_from;
+                    case RouteSearchInputField::MOTO_ROUTE_TO: return route_search_snapshot.moto_route_to;
                     default: return "";
                     }
                 };
@@ -2282,6 +2466,8 @@ int main(int argc, char** argv) {
                     case RouteSearchInputField::TRANSIT_CITY: SetRouteSearchTransitCity(text.c_str()); break;
                     case RouteSearchInputField::TRANSIT_ROUTE_FROM: SetRouteSearchTransitFrom(text.c_str()); break;
                     case RouteSearchInputField::TRANSIT_ROUTE_TO: SetRouteSearchTransitTo(text.c_str()); break;
+                    case RouteSearchInputField::MOTO_ROUTE_FROM: SetRouteSearchMotoFrom(text.c_str()); break;
+                    case RouteSearchInputField::MOTO_ROUTE_TO: SetRouteSearchMotoTo(text.c_str()); break;
                     default: break;
                     }
                     route_search_snapshot = GetRouteSearchSnapshot();
@@ -2358,9 +2544,53 @@ int main(int argc, char** argv) {
                     SDL_StopTextInput();
                     ui_dirty = true;
                 }
+            } else if (event.type == SDL_KEYDOWN &&
+                       GetActiveDemoId() == static_cast<int>(MapRuntime::DemoId::GEOCODE_SEARCH) &&
+                       geocode_search_ui_state.focused_field != GeocodeSearchInputField::NONE) {
+                auto get_geocode_search_field_text = [&]() -> std::string {
+                    switch (geocode_search_ui_state.focused_field) {
+                    case GeocodeSearchInputField::KEYWORD: return geocode_search_snapshot.keyword;
+                    case GeocodeSearchInputField::CITY: return geocode_search_snapshot.city;
+                    default: return "";
+                    }
+                };
+                auto set_geocode_search_field_text = [&](const std::string& text) {
+                    switch (geocode_search_ui_state.focused_field) {
+                    case GeocodeSearchInputField::KEYWORD: SetGeocodeSearchKeyword(text.c_str()); break;
+                    case GeocodeSearchInputField::CITY: SetGeocodeSearchCity(text.c_str()); break;
+                    default: break;
+                    }
+                    geocode_search_snapshot = GetGeocodeSearchSnapshot();
+                };
+                if (IsShortcutModifierPressed(event.key.keysym.mod)) {
+                    if (event.key.keysym.sym == SDLK_c) {
+                        (void)CopyTextToClipboard(get_geocode_search_field_text());
+                    } else if (event.key.keysym.sym == SDLK_v) {
+                        std::string text = get_geocode_search_field_text();
+                        if (AppendClipboardText(text)) {
+                            set_geocode_search_field_text(text);
+                            ui_dirty = true;
+                        }
+                    } else if (event.key.keysym.sym == SDLK_x) {
+                        const std::string text = get_geocode_search_field_text();
+                        if (CopyTextToClipboard(text)) {
+                            set_geocode_search_field_text("");
+                            ui_dirty = true;
+                        }
+                    }
+                } else if (event.key.keysym.sym == SDLK_BACKSPACE) {
+                    set_geocode_search_field_text(Utf8PopBack(get_geocode_search_field_text()));
+                    ui_dirty = true;
+                } else if (event.key.keysym.sym == SDLK_ESCAPE ||
+                           event.key.keysym.sym == SDLK_RETURN ||
+                           event.key.keysym.sym == SDLK_KP_ENTER) {
+                    geocode_search_ui_state.focused_field = GeocodeSearchInputField::NONE;
+                    SDL_StopTextInput();
+                    ui_dirty = true;
+                }
             } else if (event.type == SDL_FINGERUP) {
                 if (rotation_active && realFingerCount < 2) {
-                    (void)OnMapRotationEnd(last_rotation_degrees, last_rotation_clockwise);
+                    (void)OnMapRotationEnd(last_rotation_angle, last_rotation_clockwise);
                     rotation_active = false;
                     ui_dirty = true;
                 }
@@ -2369,13 +2599,13 @@ int main(int argc, char** argv) {
                 const float dTheta = event.mgesture.dTheta;
                 if (!rotation_active && std::abs(dTheta) > 0.002f) {
                     rotation_active = true;
-                    last_rotation_degrees = std::abs(dTheta * 180.0f / static_cast<float>(M_PI));
+                    last_rotation_angle = std::abs(dTheta);
                     last_rotation_clockwise = dTheta > 0; // 因为是模拟实现旋转，注意macOS 的触摸板是否反转了Y 轴
-                    (void)OnMapRotationStart(last_rotation_degrees, last_rotation_clockwise);
+                    (void)OnMapRotationStart(last_rotation_angle, last_rotation_clockwise);
                 } else if (rotation_active && std::abs(dTheta) > 0.002f) {
-                    last_rotation_degrees = std::abs(dTheta * 180.0f / static_cast<float>(M_PI));
+                    last_rotation_angle = std::abs(dTheta);
                     last_rotation_clockwise = dTheta > 0; // 因为是模拟实现旋转，注意macOS 的触摸板是否反转了Y 轴
-                    (void)OnMapRotation(last_rotation_degrees, last_rotation_clockwise);
+                    (void)OnMapRotation(last_rotation_angle, last_rotation_clockwise);
                     ui_dirty = true;
                 }
             } else if (event.type == SDL_USEREVENT && event.user.code == 1001) {
@@ -2390,7 +2620,7 @@ int main(int argc, char** argv) {
 
         if (!default_demo_bootstrapped && IsMapReady()) {
             if (RunMapDemoById(static_cast<int>(MapRuntime::DemoId::DEFAULT_MAP))) {
-                UpdateStatusText(ui, "执行成功: DefaultMap");
+                UpdateStatusText(ui, "执行成功: 默认地图");
                 ui.selected_index = 0; // select DefaultMap entry
             } else {
                 UpdateStatusText(ui, std::string("执行失败: ") + GetMapStatus());
@@ -2479,17 +2709,13 @@ int main(int argc, char** argv) {
         if (has_rendered_frame) {
             SDL_RenderSetClipRect(renderer, nullptr);
             SDL_RenderSetViewport(renderer, nullptr);
-            DrawWatchViewportMask(renderer, simulator::GetWatchStyle());
+            if (simulator::GetWatchStyle().needsViewportMask()) {
+                DrawWatchViewportMask(renderer, simulator::GetWatchStyle());
+            }
             if (GetActiveDemoId() == static_cast<int>(MapRuntime::DemoId::DEFAULT_MAP)) {
                 RenderDefaultMapPage(renderer, item_font, kMapWidth, kMapHeight, GetMapStatus());
-            } else if (GetActiveDemoId() == static_cast<int>(MapRuntime::DemoId::GEOJSON_PATH_OVERVIEW)) {
-                RenderGeoJsonPathOverviewPage(renderer, item_font, kMapWidth, kMapHeight, GetMapStatus());
-            } else if (GetActiveDemoId() == static_cast<int>(MapRuntime::DemoId::WALKING_ROUTE_PLAN)) {
-                RenderWalkingRoutePlanPage(renderer, item_font, kMapWidth, kMapHeight, GetMapStatus());
-            } else if (GetActiveDemoId() == static_cast<int>(MapRuntime::DemoId::WALKING_ROUTE_NAVI_PREVIEW)) {
-                RenderWalkingRoutePlanPage(renderer, item_font, kMapWidth, kMapHeight, GetMapStatus(), "WalkingRouteNaviPreview");
             } else if (GetActiveDemoId() == static_cast<int>(MapRuntime::DemoId::WALKING_ROUTE_NAVI)) {
-                RenderWalkingRoutePlanPage(renderer, item_font, kMapWidth, kMapHeight, GetMapStatus(), "WalkingRouteNavi");
+                RenderWalkingRoutePlanPage(renderer, item_font, kMapWidth, kMapHeight, GetMapStatus(), "步行导航路书");
             }  else if (GetActiveDemoId() == static_cast<int>(MapRuntime::DemoId::DRAW_MARKER)) {
                 RenderDrawMarkerPage(renderer, item_font, kMapWidth, kMapHeight, GetMapStatus());
             } else if (GetActiveDemoId() == static_cast<int>(MapRuntime::DemoId::MULTI_MAP)) {
@@ -2509,6 +2735,13 @@ int main(int argc, char** argv) {
                 RenderPoiSearchPage(renderer, item_font, kSearchPanelWidth, kMapHeight,
                                     poi_search_snapshot, poi_search_ui_state);
                 SDL_RenderSetViewport(renderer, nullptr);
+            } else if (GetActiveDemoId() == static_cast<int>(MapRuntime::DemoId::GEOCODE_SEARCH)) {
+                geocode_search_snapshot = GetGeocodeSearchSnapshot();
+                SDL_Rect search_viewport{kSearchPanelX, 0, kSearchPanelWidth, kMapHeight};
+                SDL_RenderSetViewport(renderer, &search_viewport);
+                RenderGeocodeSearchPage(renderer, item_font, kSearchPanelWidth, kMapHeight,
+                                       geocode_search_snapshot, geocode_search_ui_state);
+                SDL_RenderSetViewport(renderer, nullptr);
             }
             DrawSidePanel(renderer, title_font, item_font, demos, ui);
             if (IsBottomPanelDemo()) {
@@ -2516,7 +2749,7 @@ int main(int argc, char** argv) {
                                 coord_input_text, coord_text_input_active, zoom_input_text, zoom_text_input_active,
                                 rotate_input_text, rotate_text_input_active, map_style_selected, style_path_text,
                                 style_path_input_active, mouse_x, mouse_y, navi_interval_input_text,
-                                navi_interval_text_input_active);
+                                navi_interval_text_input_active, show_scale_control);
             }
             FillRendererMargins(renderer, GetCurrentLayoutWidth(), GetCurrentLayoutHeight());
 #ifndef _WIN32
@@ -2539,6 +2772,8 @@ int main(int argc, char** argv) {
             route_search_snapshot = GetRouteSearchSnapshot();
         } else if (GetActiveDemoId() == static_cast<int>(MapRuntime::DemoId::POI_SEARCH)) {
             poi_search_snapshot = GetPoiSearchSnapshot();
+        } else if (GetActiveDemoId() == static_cast<int>(MapRuntime::DemoId::GEOCODE_SEARCH)) {
+            geocode_search_snapshot = GetGeocodeSearchSnapshot();
         }
         SDL_Delay(16);
     }

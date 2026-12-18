@@ -1,7 +1,8 @@
 #include "utils.h"
 
-#include "base/memory/v_memory.h"
-#include "navi/location.h"
+#include "app_config.h"
+#include "base/base_api.h"
+#include "navi/location/location.h"
 
 #include <algorithm>
 #include <cmath>
@@ -22,13 +23,15 @@ namespace json = baidu::rtos_map::utils;
 
 namespace {
 
+std::string GetRuntimeBdMapCacheDir();
+
 constexpr double kMetersPerDegreeLat = 111320.0; // 纬度方向上1 度约等于111.32km，用于经纬度和米制坐标之间的近似换算。
 constexpr double kMinLongitudeScaleCos = 0.1;    // 经度方向的米制长度随纬度按 cos(lat) 缩小；下限避免极区附近除数过小。
 constexpr double kMinSegmentLengthMeters = 1e-6; // 线段短到该阈值以下时法线方向不稳定，直接保留原点。
 constexpr double kCoordinateScale = 1000000.0;   // navsimple .data 中经纬度整数坐标的缩放倍率。
 constexpr double kYawingOffsetMeters = 80.0;     // 偏航距离明显大于贴路抖动，用于稳定触发偏航判断。
 constexpr size_t kYawingOffsetStride = 4;        // 间隔偏移而不是连续偏移，保留部分原始点用于观察偏航前后的轨迹切换。
-constexpr const char* kNaviCacheDir = "build/app/bd_map/com.baidu.BaiduMap/cache/";
+constexpr const char* kNaviCacheDir = "build/app/bd_map/" MAPSDK_PACKAGE_NAME "/cache/";
 // 插值比例避开端点，避免采样点重复落在 step 边界。
 constexpr double kOnRouteSampleRatios[] = {0.12, 0.27, 0.43, 0.58, 0.74, 0.89};
 // 横向偏移量远小于偏航阈值，只模拟 GPS 抖动，不触发偏航。
@@ -125,9 +128,11 @@ void AppendOnRouteSamples(std::vector<NaviPoint>& points, const std::vector<Navi
 bool LoadNaviSegments(const std::vector<std::string>& data_file_path,
                       std::vector<NaviRouteData>& routes) {
     bool has_valid_point = false;
+    const std::string runtime_cache = GetRuntimeBdMapCacheDir();
 
     for (const auto& path : data_file_path) {
-        std::string file_path = std::string(kNaviCacheDir) + path;
+        std::string file_path =
+            (runtime_cache.empty() ? std::string(kNaviCacheDir) : runtime_cache + "/") + path;
         fprintf(stderr, "[Navi] NaviSimulationData file_path=%s\n", file_path.c_str());
         FILE* f = fopen(file_path.c_str(), "r");
         if (!f) {
@@ -172,7 +177,7 @@ bool LoadNaviSegments(const std::vector<std::string>& data_file_path,
                     char* point_json = json::cJSON_PrintUnformatted(point);
                     if (!point_json) continue;
                     baidu::rtos_map::navi::location::Location loc{std::string(point_json)};
-                    V_cjson_free(point_json);
+                    cJSON_free(point_json);
                     seg.push_back({loc.getLongitude(), loc.getLatitude(), step_dir * 1.0});
                 }
             } else if (p_item->valuestring) {
@@ -215,6 +220,10 @@ bool LoadNaviSegments(const std::vector<std::string>& data_file_path,
 }
 
 std::string GetRuntimeBdMapCacheDir() {
+    std::string appCache = baidu::rtos_map::base::BaseApi::GetInstance()->GetAppCachePath();
+    if (!appCache.empty()) {
+        return appCache;
+    }
 #if defined(_WIN32)
     char modulePath[MAX_PATH] = {0};
     DWORD len = GetModuleFileNameA(nullptr, modulePath, MAX_PATH);
@@ -226,7 +235,7 @@ std::string GetRuntimeBdMapCacheDir() {
     if (pos == std::string::npos) {
         return "";
     }
-    return exePath.substr(0, pos) + "/app/bd_map/com.baidu.BaiduMap/cache";
+    return exePath.substr(0, pos) + "/app/bd_map/" MAPSDK_PACKAGE_NAME "/cache";
 #elif defined(__APPLE__)
     char path[PATH_MAX] = {0};
     uint32_t size = sizeof(path);
@@ -242,7 +251,7 @@ std::string GetRuntimeBdMapCacheDir() {
     if (pos == std::string::npos) {
         return "";
     }
-    return exePath.substr(0, pos) + "/app/bd_map/com.baidu.BaiduMap/cache";
+    return exePath.substr(0, pos) + "/app/bd_map/" MAPSDK_PACKAGE_NAME "/cache";
 #else
     char path[PATH_MAX] = {0};
     ssize_t len = readlink("/proc/self/exe", path, sizeof(path) - 1);
@@ -255,7 +264,7 @@ std::string GetRuntimeBdMapCacheDir() {
     if (pos == std::string::npos) {
         return "";
     }
-    return exePath.substr(0, pos) + "/app/bd_map/com.baidu.BaiduMap/cache";
+    return exePath.substr(0, pos) + "/app/bd_map/" MAPSDK_PACKAGE_NAME "/cache";
 #endif
 }
 
@@ -442,7 +451,7 @@ std::vector<NaviPoint> navi_simulation_data(
             candidate_paths.push_back(runtime_cache + "/" + path);
         }
         // 兼容旧目录结构（开发机 build 目录直跑）
-        candidate_paths.push_back("build/app/bd_map/com.baidu.BaiduMap/cache/" + path);
+        candidate_paths.push_back("build/app/bd_map/" MAPSDK_PACKAGE_NAME "/cache/" + path);
 
         FILE* f = nullptr;
         std::string selected_path;
@@ -495,7 +504,7 @@ std::vector<NaviPoint> navi_simulation_data(
                     char* point_json = json::cJSON_PrintUnformatted(point);
                     if (!point_json) continue;
                     baidu::rtos_map::navi::location::Location loc{std::string(point_json)};
-                    V_cjson_free(point_json);
+                    cJSON_free(point_json);
                     seg.push_back({loc.getLongitude(), loc.getLatitude(), step_dir * 1.0});
                 }
             } else if (p_item->valuestring) {

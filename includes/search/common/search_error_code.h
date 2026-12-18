@@ -8,7 +8,7 @@
 #ifndef SEARCH_ERROR_CODE_H
 #define SEARCH_ERROR_CODE_H
 
-#include "../search_namespace.h"
+#include "search_namespace.h"
 
 NAMESPACE_BAIDU_SEARCH_BEGIN
 /**

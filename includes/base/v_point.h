@@ -5,6 +5,7 @@
 #define MAPSDK_BASE_VPOINT_H
 
 #include <cmath>
+#include <string>
 #include "rtos/v_type.h"
 #define V_RADIX_POINT 100
 
@@ -23,6 +24,11 @@ namespace baidu::rtos_map {
         bool operator!=(_VDPoint const &rhs) const
         {
             return !(*this == rhs);
+        }
+        bool to_jsonstr(std::string &str) const
+        {
+            str = "{\"x\": " + std::to_string(x) + ", \"y\": " + std::to_string(y) + "}";
+            return true;
         }
     } VDPOINT, *LPVDPOINT;
 

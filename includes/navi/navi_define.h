@@ -9,7 +9,7 @@
 #define NAVI_DEFINE_H
 
 // 定义导航组件debug日志宏
-#define __RTOS_NAVI_DEBUG_LOG__
+// #define __RTOS_NAVI_DEBUG_LOG__
 
 // 定义导航组件控制异常输出的宏
 #define __RTOS_NAVI_EXCEPTION_OUTPUT__

@@ -7,6 +7,11 @@
 #define MAPSDK_AK "your_ak"
 #endif
 
+// 控制地图左上角是否显示 "demo 名 + demo ok: xxx" 状态文本，编译选项 -DSHOW_DEMO_STATUS_TEXT=0 可关闭
+#ifndef SHOW_DEMO_STATUS_TEXT
+#define SHOW_DEMO_STATUS_TEXT 0
+#endif
+
 #ifndef MAPSDK_PACKAGE_NAME
 #define MAPSDK_PACKAGE_NAME "your_package_name"
 #endif

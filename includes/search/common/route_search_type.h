@@ -12,7 +12,7 @@
 #include <vector>
 
 #include "poi_info.h"
-#include "../search_namespace.h"
+#include "search_namespace.h"
 
 NAMESPACE_BAIDU_SEARCH_USE
 NAMESPACE_BAIDU_SEARCH_BEGIN

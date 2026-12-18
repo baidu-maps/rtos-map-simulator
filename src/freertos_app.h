@@ -4,9 +4,10 @@
 #include <string>
 
 #if ENABLE_MAPSDK
-#include "map_view_api.h"
+#include "view/map_view_api.h"
 #endif
 
+#include "geocode_search_runtime.h"
 #include "offline_runtime.h"
 #include "poi_search_runtime.h"
 #include "reverse_geocode_runtime.h"
@@ -26,9 +27,9 @@ void RequestRenderOnMainThreadSync();
 bool OnMapTouchDown(float x, float y);
 bool OnMapTouchMove(float x, float y);
 bool OnMapTouchUp(float x, float y);
-bool OnMapRotationStart(float rotateDegree, bool direction);
-bool OnMapRotation(float rotateDegree, bool direction);
-bool OnMapRotationEnd(float rotateDegree, bool direction);
+bool OnMapRotationStart(float rotateAngle, bool direction);
+bool OnMapRotation(float rotateAngle, bool direction);
+bool OnMapRotationEnd(float rotateAngle, bool direction);
 bool IsMapReady();
 std::string GetMapStatus();
 bool RunMapDemoById(int demo_id);
@@ -51,6 +52,7 @@ bool MapGetCenterPoint(double& lng, double& lat);
 float GetMapZoomLevel();
 void MapSetStyle(int theme_id);
 void MapSetStylePath(const std::string& style_path);
+void MapShowScaleControl(bool isShow);
 int GetActiveDemoId();
 void SetActiveDemoId(int demo_id);
 void RefreshOfflineDownloadData();
@@ -71,7 +73,6 @@ void ShutdownMapAppRuntime();
 // MapRuntime helpers exposed for use by RouteSearchRuntime
 bool MapEnsureReinitialized();
 bool MapEnsureDemoOverlayLayerAndPolyline();
-bool MapApplyGeoJsonRouteFromFile(const std::string& geojson_abs_path);
 #if ENABLE_MAPSDK
 baidu::rtos_map::view::MapViewHandle GetActiveMapHandle();
 #endif
@@ -81,6 +82,7 @@ RouteSearchRuntimeSnapshot GetRouteSearchSnapshot();
 void RunRouteSearchWalking();
 void RunRouteSearchRiding();
 void RunRouteSearchTransit();
+void RunRouteSearchMotorcycle();
 void SetRouteSearchFrom(const char* s);
 void SetRouteSearchTo(const char* s);
 void SetRouteSearchRideFrom(const char* s);
@@ -88,6 +90,9 @@ void SetRouteSearchRideTo(const char* s);
 void SetRouteSearchTransitCity(const char* s);
 void SetRouteSearchTransitFrom(const char* s);
 void SetRouteSearchTransitTo(const char* s);
+void SetRouteSearchMotoFrom(const char* s);
+void SetRouteSearchMotoTo(const char* s);
+void SetRouteSearchDashed(bool dashed);
 
 // PoiSearch demo
 PoiSearchRuntimeSnapshot GetPoiSearchSnapshot();
@@ -96,6 +101,13 @@ void SetPoiSearchKeyword(const char* s);
 void SetPoiSearchCenter(const char* s);
 void SetPoiSearchRadius(const char* s);
 void SelectPoiSearchResult(int index);
+
+// GeocodeSearch demo
+GeoCodeSearchRuntimeSnapshot GetGeocodeSearchSnapshot();
+void RunGeocodeSearch();
+void SetGeocodeSearchKeyword(const char* s);
+void SetGeocodeSearchCity(const char* s);
+void SelectGeocodeSearchResult(int index);
 
 // Mecp demo
 #include "mecp_runtime.h"

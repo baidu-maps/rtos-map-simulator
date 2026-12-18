@@ -1,6 +1,6 @@
 #pragma once
 
-#include "map/ImageProviderCommonInterface.h"
+#include "image/ImageProviderCommonInterface.h"
 
 class ImageProviderSimulatorImpl : public baidu::rtos_map::image::ImageProviderCommonInterface {
 public:
